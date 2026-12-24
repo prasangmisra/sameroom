@@ -95,13 +95,19 @@ public:
         relay_.onClick = [this] { relayPage_.show(); };
         addChildComponent(relayPage_);
         addChildComponent(page_);
-        setSize(520, 560);
+        newer_ = installedVersion();
+        setSize(520, 650);
         refresh();
         startTimerHz(20);
     }
 
     void paint(Graphics& g) override {
         g.fillAll(kBack);
+        const bool waiting = newer_.isNotEmpty() && newer_ != SAMEROOM_VERSION;
+        g.setColour(waiting ? kWarn : kDim);
+        g.setFont(FontOptions(12.5f));
+        g.drawText("Version " SAMEROOM_VERSION + (waiting ? ". Version " + newer_ + " is installed: quit and reopen Logic to use it." : String()),
+                   20, 622, 480, 18, Justification::centredLeft);
         const bool chosen = p_.choice() != Processor::Choice::None;
         if (!chosen) {
             g.setColour(kDim);
@@ -110,20 +116,41 @@ public:
                              "records onto the producer's track in time.", 20, 280, 480, 60, Justification::topLeft, 3, 1.0f);
             return;
         }
-        auto panel = Rectangle<int>(20, 274, 480, 142);
+        auto panel = Rectangle<int>(20, 274, 480, 232);
         g.setColour(kPanel);
         g.fillRoundedRectangle(panel.toFloat(), 6.0f);
         panel.reduce(16, 12);
+
+        const bool prod = p_.choice() == Processor::Choice::Producer;
+        if (prod) steps(g, panel.removeFromTop(24), guiding_ ? guide_.step : 0);
+        else panel.removeFromTop(0);
+        panel.removeFromTop(prod ? 8 : 0);
 
         String head, sub;
         Colour c = kText;
         describe(head, sub, c);
         g.setColour(c);
         g.setFont(FontOptions(24.0f, Font::bold));
-        g.drawText(head, panel.removeFromTop(30), Justification::left);
-        g.setColour(kDim);
+        g.drawFittedText(head, panel.removeFromTop(30), Justification::centredLeft, 1, 0.8f);
+        g.setColour(guiding_ ? kText : kDim);
         g.setFont(FontOptions(14.0f));
-        g.drawFittedText(sub, panel.removeFromTop(38), Justification::topLeft, 2, 1.0f);
+        g.drawFittedText(sub, panel.removeFromTop(54), Justification::topLeft, 3, 1.0f);
+
+        if (prod) panel.removeFromTop(40);   // the button is here
+        else {
+            g.setColour(kDim);
+            g.drawFittedText("Before you start: headphones on, input monitoring (I) on, and Measure my interface delay done once.\n"
+                             "During the song: just sing. You never press play or record.", panel.removeFromTop(66), Justification::topLeft, 3, 1.0f);
+        }
+        if (guiding_ && guide_.progress >= 0) {
+            auto bar = panel.withSizeKeepingCentre(panel.getWidth(), 10).toFloat();
+            g.setColour(Colour(0xff171b20));
+            g.fillRoundedRectangle(bar, 5.0f);
+            g.setColour(guide_.progress >= 1 ? kGood : kRec);
+            g.fillRoundedRectangle(bar.withWidth(jmax(10.0f, bar.getWidth() * guide_.progress)), 5.0f);
+            return;
+        }
+        panel = panel.removeFromBottom(44);
 
         const bool take = stats_.pass == Pass::Take;
         const std::pair<String, String> cells[] = {
@@ -160,20 +187,52 @@ public:
         };
         row(92, boxA_, buttonA_, &clear_);
         row(130, boxB_, buttonB_, nullptr);
-        trimLabel_.setBounds(16, 428, 200, 28);  trim_.setBounds(216, 428, 284, 28);
-        voiceLabel_.setBounds(16, 428, 200, 28); voice_.setBounds(216, 428, 284, 28);
-        click_.setBounds(16, 464, 300, 28);
-        replay_.setBounds(325, 462, 175, 34);
-        measure_.setBounds(20, 464, 235, 34);
+        trimLabel_.setBounds(16, 512, 200, 28);  trim_.setBounds(216, 512, 284, 28);
+        voiceLabel_.setBounds(16, 512, 200, 28); voice_.setBounds(216, 512, 284, 28);
+        click_.setBounds(16, 542, 300, 28);
+        replay_.setBounds(36, 404, 210, 32);
+        measure_.setBounds(20, 540, 235, 32);
         relayPage_.setBounds(getLocalBounds());
         const int w = hasService() ? 235 : 153;
-        takes_.setBounds(20, 512, w, 34);
-        relay_.setBounds(183, 512, 154, 34);
-        back_.setBounds(500 - w, 512, w, 34);
+        takes_.setBounds(20, 580, w, 34);
+        relay_.setBounds(183, 580, 154, 34);
+        back_.setBounds(500 - w, 580, w, 34);
     }
 
 private:
     bool hasService() const { return p_.meeting().service.isNotEmpty(); }
+
+    // The version now on disk, which differs from this one until Logic is reopened.
+    static String installedVersion() {
+        const auto info = File::getSpecialLocation(File::currentExecutableFile).getParentDirectory().getSiblingFile("Info.plist");
+        const auto xml = parseXML(info);
+        if (xml == nullptr) return {};
+        if (const auto* dict = xml->getChildByName("dict"))
+            for (const auto* e : dict->getChildIterator())
+                if (e->getAllSubText() == "CFBundleShortVersionString")
+                    if (const auto* v = e->getNextElement()) return v->getAllSubText().trim();
+        return {};
+    }
+
+    static void steps(Graphics& g, Rectangle<int> r, int now) {
+        const char* const names[] = {"1  Singer sings", "2  Load the vocal", "3  Record it"};
+        const int w = r.getWidth() / 3;
+        for (int i = 0; i < 3; ++i) {
+            const auto box = r.removeFromLeft(w).reduced(2, 0);
+            const bool on = now == i + 1, past = now > i + 1;
+            g.setColour(on ? kGood : Colour(0xff3b444d));
+            g.fillRoundedRectangle(box.toFloat(), 4.0f);
+            g.setColour(on ? kBack : past ? kGood : kDim);
+            g.setFont(FontOptions(13.0f, on ? Font::bold : Font::plain));
+            g.drawText(names[i], box, Justification::centred);
+        }
+    }
+
+    // The three steps are shown unless something else has to be sorted out first.
+    bool canGuide() const {
+        return p_.choice() == Processor::Choice::Producer && !stats_.rateMismatch && running_
+            && (stats_.linked || stats_.replaying);   // a loaded vocal can be recorded even if the connection drops
+    }
 
     void describe(String& head, String& sub, Colour& c) const {
         const bool prod = p_.choice() == Processor::Choice::Producer;
@@ -186,10 +245,9 @@ private:
             head = "No audio reaching SameRoom"; c = kWarn;
             sub = prod ? "Check that the blue power button above is on and that a send feeds this aux, then press play once."
                        : "Check that the blue power button above is on, and that input monitoring (I) is on for this track.";
-        } else if (stats_.replaying) {
-            head = "Playing back the last vocal"; c = kGood;
-            sub = stats_.keptComplete ? "It comes out exactly in time. Record it on your vocal track, then press Back to live singer."
-                                      : "The last pieces are still arriving. Wait a moment before you record it.";
+        } else if (guiding_ && !(stats_.pass == Pass::Take && !stats_.replaying && stats_.lateSamples > 0 && !stats_.pastLoadedTrack)) {
+            head = guide_.head; sub = guide_.sub;
+            c = guide_.tone == Guide::Tone::Good ? kGood : guide_.tone == Guide::Tone::Warn ? kWarn : guide_.tone == Guide::Tone::Rec ? kRec : kText;
         } else if (stats_.calibrating) {
             head = "Measuring"; c = kWarn;
             sub = "Hold one headphone cup against the microphone until this finishes.";
@@ -225,20 +283,17 @@ private:
             else if (mode_ == Mode::Swapping && !prod) sub = "Your producer still has to paste this reply and press Connect now. If they have, both press x and try new codes.";
             else if (mode_ == Mode::Swapping) sub = replied_ ? "Trying to reach your singer." : "Send the invite, then paste the reply you get back.";
             else sub = "Use the box above to start.";
-        } else if (stats_.pass == Pass::Take) {
-            head = "Take"; c = kRec;
-            if (stats_.pastLoadedTrack) { c = kWarn; sub = "Playback passed the part of the track the singer has. Play this section once, then record it."; }
-            else if (prod && stats_.lateSamples > 0) { c = kWarn; sub = "Some audio came too late for Logic. The complete take will be in the takes folder shortly."; }
-            else sub = prod ? "The vocal is landing in time. Record and punch as usual." : "Sing with what you hear.";
-        } else if (stats_.pass == Pass::Learning) {
-            head = "First pass"; c = kWarn;
-            sub = prod ? "You hear the vocal " + String(stats_.delayMs / 1000.0, 1) + " s late, but it's saved in time. Stop, press Play back last vocal and record that."
-                       : "Sing if you like, it's saved in time. When this section plays again, it's a live Take.";
+        } else if (prod) {   // only a live take with holes gets here
+            head = "Some of it came late"; c = kWarn;
+            sub = "The live recording has gaps, but the vocal is still saved whole. Press Stop after the last line, then use Play back last vocal.";
+        } else if (stats_.pass != Pass::Stopped) {
+            head = "Sing with what you hear"; c = kGood;
+            sub = stats_.pass == Pass::Take && stats_.pastLoadedTrack ? "This part of the song hasn't reached you yet. Your producer has to play it once more."
+                                                                      : "Your voice is being saved, in time. Your producer stops the song when the part is done.";
         } else {
-            head = "Stopped";
-            sub = prod ? "Start playback at least " + String(jlimit(1, 4, (int) std::ceil(stats_.rttMs * 0.004 + jmax(0.3, stats_.jitterMs * 0.004 + 0.1) + 0.2))) + " s before the singer's first line."
-                       : stats_.loopbackMs > 0 ? "Your producer can hear you. Wait for them to start the song."
-                                               : "Before you record, press Measure my interface delay once. Without it your vocal lands slightly late.";
+            head = "Connected and ready"; c = kGood;
+            sub = stats_.loopbackMs > 0 ? "Your producer can hear you. Wait for them to start the song."
+                                        : "Press Measure my interface delay once, below. Without it your vocal lands slightly late.";
         }
     }
 
@@ -402,6 +457,8 @@ private:
             measured_ = running_ && !stats_.calibrationFailed && stats_.loopbackMs > 0;
         }
         if (stats_.pass != Pass::Stopped) measured_ = false;
+        guiding_ = canGuide();
+        if (guiding_) guide_ = Guide::forProducer(stats_, p_.transport(), p_.lastVocalUsed(stats_), [this](int64_t pos) { return p_.barAt(pos); });
         const auto c = p_.choice();
         const bool none = c == Processor::Choice::None, prod = c == Processor::Choice::Producer, sing = c == Processor::Choice::Singer;
         continueWhenReady();
@@ -411,6 +468,9 @@ private:
         producer_.setVisible(none); singer_.setVisible(none);
         trim_.setVisible(prod); trimLabel_.setVisible(prod); click_.setVisible(prod); replay_.setVisible(prod);
         replay_.setButtonText(stats_.replaying ? "Back to live singer" : "Play back last vocal");
+        const bool press = guiding_ && guide_.pressButton;
+        replay_.setColour(TextButton::buttonColourId, press ? kGood : Colour(0xff3b444d));
+        replay_.setColour(TextButton::textColourOffId, press ? kBack : kText);
         replay_.setEnabled(stats_.replaying || (stats_.keptSeconds > 0 && stats_.pass == Pass::Stopped));
         voice_.setVisible(sing); voiceLabel_.setVisible(sing); measure_.setVisible(sing);
         takes_.setVisible(!none); relay_.setVisible(!none && !hasService()); back_.setVisible(!none);
@@ -419,7 +479,7 @@ private:
         String n;
         if (none) n = "Which side of the session is this?";
         else if (message_.isNotEmpty()) n = message_;
-        else if (mode_ == Mode::Connected) n = prod ? "Your singer hears what reaches this plugin. Their vocal comes out of it."
+        else if (mode_ == Mode::Connected) n = prod ? "Follow the steps below. They change as you go."
             : stats_.loopbackMs > 0 ? "Your producer runs the session. Just sing."
                                     : "Measure your interface delay once before recording, so your vocal lands exactly in time.";
         else if (mode_ == Mode::Meeting) n = !prod || joinedAt_ ? "Connecting. This takes a few seconds."
@@ -435,6 +495,9 @@ private:
 
     Processor& p_;
     sameroom::Stats stats_;
+    Guide guide_;
+    bool guiding_ = false;
+    String newer_;
     Label title_, note_, trimLabel_, voiceLabel_;
     TextButton producer_{"I'm the producer"}, singer_{"I'm the singer"}, buttonA_, buttonB_,
                measure_{"Measure my interface delay"}, takes_{"Takes folder"}, relay_{"Relay"}, replay_{"Play back last vocal"}, back_{"Change role"};

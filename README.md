@@ -9,7 +9,7 @@ An Audio Unit for Logic Pro. A producer in one city runs the session, a singer i
 2. Double-click `SameRoom-mac.pkg`. SameRoom isn't notarized by Apple, so macOS will block it the first time. Open **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
 3. Click through the installer, then open Logic Pro.
 
-It installs for your user account, in `~/Library/Audio/Plug-Ins/Components`, and replaces any older version there. Both people need the same version.
+It installs for your user account, in `~/Library/Audio/Plug-Ins/Components`, and replaces any older version there. Both people should use the same version. It is shown at the bottom of the plugin.
 
 To install by hand instead, get `SameRoom-mac.zip` from the [latest release](https://github.com/prasangmisra/sameroom/releases/latest), unzip it into that folder, and run `xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/SameRoom.component` in Terminal if macOS blocks it.
 
@@ -40,10 +40,13 @@ A code works once and expires after an hour. One wrong try cancels it, so just c
 Audio goes directly between the two computers when their networks allow it, and through a relay when they don't. It is encrypted either way. If the code service can't be reached, the producer gets a long invite to send in a chat instead.
 
 ## Recording
-**In one pass**
-1. Play the section while the singer sings. The producer hears the vocal late, but it is saved in time. Let it run a second or two past the last note, then stop.
-2. Press *Play back last vocal*. It plays the most recent pass somebody sang on.
-3. Record it on the vocal track. It comes out exactly in time. Then press *Back to live singer*.
+The panel on the producer's side shows these three steps, names the bars, and says when to stop.
+
+1. **Singer sings.** Move the playhead about 4 bars before the part you want. Press Play, not Record. The producer hears the vocal late, but it is saved in time. Press Stop about 3 seconds after the last line.
+2. **Load the vocal.** The panel shows which bars were sung. Press *Play back last vocal*.
+3. **Record it.** Click R on the vocal track, move the playhead to the bar the panel names, and press Record. It counts down, then says *Press Stop now*. Afterwards press *Back to live singer*.
+
+Bar numbers become minutes and seconds if the song changes time signature.
 
 **Live, for punching in**
 1. Play the section once so the singer's computer can load it. Bouncing the project should load it all at once.

@@ -12,6 +12,7 @@ Processor::Processor()
         const juce::ScopedLock g(engineLock_);
         if (engine_) engine_->receive(d, n);
     };
+    for (auto& b : beats_) b = unknown;
     startThread(Thread::Priority::high);
 }
 
@@ -80,6 +81,7 @@ void Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&
         if (const auto p = ph->getPosition()) {
             h.playing = p->getIsPlaying();
             h.pos = p->getTimeInSamples().orFallback(0);
+            if (h.playing) learnBars(*p, h.pos);
             const auto loop = p->getLoopPoints();
             const auto ppq = p->getPpqPosition();
             const auto bpm = p->getBpm();
@@ -91,6 +93,13 @@ void Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&
             }
         }
 
+    if (h.playing) {
+        // Also after a jump, because Logic can report a nonsense position in the first block.
+        const bool wrapped = h.looping && h.pos < expectedPos_ && std::abs(expectedPos_ - h.loopEnd) <= 64;
+        if (!hostPlaying_ || (!wrapped && std::abs(h.pos - expectedPos_) > 64)) { playFrom_ = h.pos; playPos_ = h.pos + n; }
+        else playPos_ = juce::jmax(playPos_.load(), h.pos + n);   // in a cycle, how far it got
+        expectedPos_ = h.pos + n;
+    }
     hostPlaying_ = h.playing;
     const float fall = std::exp(-(float) n / (0.3f * (float) getSampleRate()));
     levelIn_ = juce::jmax(levelIn_ * fall, buffer.getMagnitude(0, 0, n));
@@ -144,8 +153,10 @@ void Processor::keepLog(const sameroom::Stats& s) {
           << (s.rateMismatch ? ", sample rates differ (" + juce::String(s.rate) + " here, " + juce::String(s.peerRate) + " there)" : juce::String()) << (s.versionMismatch ? ", versions differ" : "")
           << (audio && songLevel() > 0.001f ? ", song heard" : ", song silent")
           << (audio && voiceLevel() > 0.001f ? ", voice heard" : ", voice silent");
-    if (state == lastLogged_ && (s.pass == sameroom::Pass::Stopped || now - lastLogTime_ < 10000)) return;
-    lastLogged_ = state;
+    // Sound coming and going only matters during a pass. Logged all day, it would push the useful lines out.
+    const auto key = s.pass == sameroom::Pass::Stopped ? state.upToFirstOccurrenceOf(", song ", false, false) : state;
+    if (key == lastLogged_ && (s.pass == sameroom::Pass::Stopped || now - lastLogTime_ < 10000)) return;
+    lastLogged_ = key;
     lastLogTime_ = now;
     note(state + ", round trip " + juce::String(s.rttMs, 0) + " ms, early by " + juce::String(s.marginMs, 0)
                     + " ms, missed " + juce::String((int) s.lateSamples) + " samples, gaps " + juce::String((int) s.gapSamples) + " samples, jitter " + juce::String(s.jitterMs, 0) + " ms, interface " + juce::String(s.loopbackMs, 1) + " ms, last vocal " + juce::String(s.keptSeconds, 0) + (s.replaying ? " s (playing back), resent " : " s, resent ") + juce::String((int) s.resent) + ", loaded " + juce::String(s.loadedSeconds, 0) + " s");
@@ -176,7 +187,41 @@ bool Processor::calibrate() {
 }
 void Processor::setTrim(int s) { trim_ = s; const juce::ScopedLock g(engineLock_); if (engine_) engine_->setTrim(s); }
 void Processor::setMonitor(float v) { monitor_ = v; const juce::ScopedLock g(engineLock_); if (engine_) engine_->setMonitor(v); }
-void Processor::setReplay(bool on) { const juce::ScopedLock g(engineLock_); if (engine_) engine_->setReplay(on); }
+void Processor::setReplay(bool on) {
+    const auto s = stats();
+    if (on) playFrom_ = Guide::Transport::notPlayed;
+    else if (Guide::playedAll(s, transport())) usedVocal_ = s.keptId;
+    const juce::ScopedLock g(engineLock_);
+    if (engine_) engine_->setReplay(on);
+}
+
+void Processor::learnBars(const juce::AudioPlayHead::PositionInfo& p, juce::int64 pos) {
+    const auto ppq = p.getPpqPosition();
+    const auto bpm = p.getBpm();
+    const auto meter = p.getTimeSignature();
+    if (!ppq || !bpm || !meter || *bpm <= 0 || meter->numerator <= 0 || meter->denominator <= 0 || pos < 0 || rate_ <= 0) return;
+    const float perBar = (float) meter->numerator * 4.0f / (float) meter->denominator;
+    if (beatsPerBar_ > 0 && std::abs(beatsPerBar_ - perBar) > 0.001f) meterChanges_ = true;
+    beatsPerBar_ = perBar;
+    beatsPerSecond_ = (float) (*bpm / 60.0);
+    const double sec = (double) pos / rate_;
+    if (const auto k = (size_t) sec; k < beats_.size()) beats_[k] = (float) (*ppq - (sec - (double) k) * *bpm / 60.0);
+}
+
+int Processor::barAt(juce::int64 songPos) const {
+    if (songPos < 0 || rate_ <= 0 || meterChanges_ || beatsPerBar_ <= 0) return 0;
+    const double sec = (double) songPos / rate_;
+    for (auto k = (juce::int64) sec, last = k - 5; k >= 0 && k > last; --k) {
+        if (k >= (juce::int64) beats_.size()) return 0;
+        const float b = beats_[(size_t) k];
+        if (b == unknown) continue;
+        const float next = k + 1 < (juce::int64) beats_.size() ? beats_[(size_t) k + 1].load() : unknown;
+        const double speed = next == unknown ? beatsPerSecond_.load() : next - b;
+        const double at = b + (sec - (double) k) * speed;
+        return at < -0.01 ? 0 : 1 + (int) std::floor(at / beatsPerBar_ + 0.001);
+    }
+    return 0;
+}
 void Processor::setTestClick(bool on) { const juce::ScopedLock g(engineLock_); if (engine_) engine_->setTestClick(on); }
 
 void Processor::getStateInformation(juce::MemoryBlock& out) {

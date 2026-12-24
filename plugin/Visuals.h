@@ -211,8 +211,9 @@ public:
             "Put the backing tracks in a Track Stack and add a send to Bus 20 at 0 dB. Leave the vocal track out, or your singer hears themselves twice.",
             "Logic makes an aux for Bus 20. Insert SameRoom on it and set its output to Bus 21.",
             "Make an audio track with input Bus 21 and arm it. The vocal records here.",
-            "Play a section while your singer sings, stop, then press Play back last vocal and record it. Or play it again for a live Take.",
-            "Start playback a bar or two early. Your singer joins a second or two in."}
+            "Press Play, not Record, and let your singer sing. Press Stop about 3 seconds after their last line.",
+            "Press Play back last vocal, then record it on the vocal track. SameRoom names the bars, counts down, and says when to stop.",
+            "To punch in live, play a part once, then play it again from about 4 bars early. That second time the vocal arrives in time."}
           : StringArray{
             "Make an audio track with your microphone as its input and insert SameRoom on it.",
             "Turn on input monitoring (I). You never press play or record, your producer does.",

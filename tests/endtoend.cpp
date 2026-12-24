@@ -5,7 +5,8 @@
 struct FakeLogic : juce::AudioPlayHead {
     bool playing = false; juce::int64 pos = 0;
     juce::Optional<PositionInfo> getPosition() const override {
-        PositionInfo i; i.setIsPlaying(playing); i.setTimeInSamples(pos); return i;
+        PositionInfo i; i.setIsPlaying(playing); i.setTimeInSamples(pos);
+        i.setBpm(120); i.setPpqPosition((double) pos / 24000.0); i.setTimeSignature(TimeSignature{4, 4}); return i;
     }
 };
 static float song(juce::int64 p) { return sameroom::fromInt24((int32_t) ((uint32_t) (p * 2654435761u) >> 9) - 0x400000); }
@@ -70,13 +71,28 @@ int main(int argc, char** argv) {
     shot(a, "producer.png"); shot(s, "singer.png");
     const auto pass = a.stats().pass;
     host.playing = false; run(5, false);
+    // The vocal is loaded and recorded in one go, with the panel's advice checked along the way.
+    auto advice = [&] { const auto st2 = a.stats(); return Guide::forProducer(st2, a.transport(), a.lastVocalUsed(st2), [&](int64_t p) { return a.barAt(p); }); };
+    int steps = 0;
+    auto expect = [&](int step, const char* head, const char* file) {
+        const auto g = advice(); const bool yes = g.step == step && g.head.startsWith(head);
+        std::cout << (yes ? "ok   " : "FAIL ") << g.step << " | " << g.head << "\n"; steps += yes; shot(a, file);
+    };
+    expect(2, "Vocal saved: bar 1 to bar 2", "step2.png");
+    a.setReplay(true); run(0.3, false); expect(3, "Record it in Logic", "step3.png");
+    host.pos = 0; host.playing = true; run(1.5, false); expect(3, "Keep recording", "step3-rec.png");
+    run(3, false); expect(3, "Press Stop now", "step3-stop.png");
+    host.playing = false; run(0.3, false); expect(3, "Done", "step3-done.png");
+    a.setReplay(false); run(0.3, false); expect(1, "Let your singer sing it first", "step1.png");
+    host.pos = 0; host.playing = true; run(2, false); expect(1, "Saving the vocal", "step1-sing.png");
+    host.playing = false; run(1, false);
     Processor fresh; shot(fresh, "start.png");
     fresh.prepareToPlay(48000, B); fresh.choose(Processor::Choice::Producer); shot(fresh, "producer-new.png");
     fresh.choose(Processor::Choice::Singer); shot(fresh, "singer-new.png");
 
     std::cout << good << " samples exact, " << bad << " wrong, take file " << a.stats().lastTake
               << (a.stats().lastTakeComplete ? " complete" : " INCOMPLETE") << "\n";
-    const bool ok = pass == sameroom::Pass::Take && bad == 0 && good > 90000 && a.stats().lastTakeComplete;
+    const bool ok = steps == 7 && pass == sameroom::Pass::Take && bad == 0 && good > 90000 && a.stats().lastTakeComplete;
     std::cout << (ok ? "PASSED\n" : "FAILED\n");
     return ok ? 0 : 1;
 }

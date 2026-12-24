@@ -465,8 +465,14 @@ void Engine::keepVocal(uint32_t epoch, int64_t pos, int64_t skip, const int32_t*
     for (int i = 0; i < n; ++i) {
         if (skip + i < 0) continue;
         const float x = fromInt24(s[i]);
-        v.audio->set(advance(pos, skip + i, v.looping, v.loopStart, v.loopEnd), x, x);
+        const auto at = advance(pos, skip + i, v.looping, v.loopStart, v.loopEnd);
+        v.audio->set(at, x, x);
         peak = std::max(peak, std::abs(s[i]));
+        if (std::abs(s[i]) > (1 << 23) / 100) {
+            v.from = v.from < 0 ? at : std::min(v.from, at);
+            v.to = std::max(v.to, at + 1);
+        }
+        v.end = std::max(v.end, at + 1);
         ++v.frames;
     }
     if (peak > (1 << 23) / 100) v.loud += n;
@@ -784,6 +790,14 @@ void Engine::tick(int64_t now) {
     const auto rx = vocalRx_.find(kept_);
     stats_.keptComplete = kept != sung_.end() && (rx == vocalRx_.end()
         || std::all_of(rx->second.got.begin(), rx->second.got.end(), [](uint64_t w) { return w == 0; }));
+    stats_.keptId = kept == sung_.end() ? 0 : kept_;
+    stats_.keptFrom = kept == sung_.end() ? -1 : kept->second.from;
+    stats_.keptTo = kept == sung_.end() ? -1 : kept->second.to;
+    stats_.keptCut = kept != sung_.end() && !kept->second.looping && kept->second.from >= 0 && kept->second.end - kept->second.to < (int64_t) rate_ / 4;
+    const auto live = sung_.find(epochNow_);
+    stats_.heardFrom = live == sung_.end() ? -1 : live->second.from;
+    stats_.heardTo = live == sung_.end() ? -1 : live->second.to;
+    stats_.heardEnd = live == sung_.end() ? -1 : live->second.end;
     stats_.replaying = replayNow_ != nullptr;
 }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "Guide.h"
 #include "Meeting.h"
 #include "Relay.h"
 #include <Engine.h>
@@ -29,6 +30,9 @@ public:
     float monitor() const { return monitor_; }
     void setTestClick(bool);
     void setReplay(bool);      // producer: play the last vocal in time instead of the live singer
+    Guide::Transport transport() const { return {hostPlaying_, playPos_, playFrom_}; }
+    int barAt(juce::int64 songPos) const;   // 0 when it isn't known
+    bool lastVocalUsed(const sameroom::Stats& s) const { return s.keptId != 0 && s.keptId == usedVocal_; }
     static juce::File takeFolder();
     void note(const juce::String&) const;   // adds a line to the log
 
@@ -61,6 +65,16 @@ private:
     juce::String lastLogged_;
     juce::uint32 lastLogTime_ = 0;
     std::atomic<bool> hostPlaying_{false};
+    std::atomic<juce::int64> playPos_{0}, playFrom_{Guide::Transport::notPlayed};
+    juce::int64 expectedPos_ = 0;
+    std::atomic<juce::uint32> usedVocal_{0};
+    // Quarter notes at each whole second of the song, as Logic played through it, so
+    // that bars stay right when the tempo changes. A changing meter would need more.
+    void learnBars(const juce::AudioPlayHead::PositionInfo&, juce::int64 pos);
+    static constexpr float unknown = -1.0e9f;
+    std::vector<std::atomic<float>> beats_ = std::vector<std::atomic<float>>(4 * 3600);
+    std::atomic<float> beatsPerSecond_{0}, beatsPerBar_{0};
+    std::atomic<bool> meterChanges_{false};
     double rate_ = 0;
     std::atomic<juce::uint32> lastBlock_{0};
     std::atomic<float> levelIn_{0}, levelOut_{0};   // decaying peaks, for the picture

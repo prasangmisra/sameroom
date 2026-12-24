@@ -46,6 +46,10 @@ struct Stats {
     uint32_t gapSamples = 0;      // missing sound outside a take: the song for the singer, the vocal for the producer
     float keptSeconds = 0;        // producer: length of the last vocal, held by song position
     bool keptComplete = false;    // nothing known to be missing from it
+    uint32_t keptId = 0;          // which pass it was
+    int64_t keptFrom = -1, keptTo = -1;   // where its first and last sound are in the song, -1 when silent
+    bool keptCut = false;         // the song was stopped while there was still sound
+    int64_t heardFrom = -1, heardTo = -1, heardEnd = -1;   // the same for the pass being sung now, and how far it has arrived
     bool replaying = false;       // producer: that vocal is played instead of the live singer
     float delayMs = 0;            // producer: how late the vocal plays when this is not a take
     float jitterMs = 0;           // how unevenly packets arrive
@@ -177,7 +181,7 @@ private:
     float margin_ = 0; uint32_t marginEpoch_ = 0;
     std::map<uint32_t, OpenTake> takes_;
     // Vocals by song position, so that one sung on a loading pass can still be recorded in time.
-    struct Sung { std::unique_ptr<SongCache> audio; bool looping = false; int64_t loopStart = 0, loopEnd = 0; int64_t frames = 0, loud = 0; };
+    struct Sung { std::unique_ptr<SongCache> audio; bool looping = false; int64_t loopStart = 0, loopEnd = 0; int64_t frames = 0, loud = 0, from = -1, to = -1, end = -1; };
     std::map<uint32_t, Sung> sung_;
     uint32_t kept_ = 0;
     std::deque<std::pair<int64_t, std::unique_ptr<SongCache>>> retired_;   // the audio thread may still be reading
