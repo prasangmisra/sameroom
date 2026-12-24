@@ -125,7 +125,13 @@ public:
         relay_.onClick = [this] { relayPage_.show(); };
         addChildComponent(relayPage_);
         addChildComponent(page_);
-        newer_ = installedVersion();
+        const auto installed = installedVersion();
+        const bool waiting = installed.isNotEmpty() && installed != SAMEROOM_VERSION;
+        addAndMakeVisible(version_);
+        version_.setText("Version " SAMEROOM_VERSION + (waiting ? ". Version " + installed + " is installed: quit and reopen Logic to use it." : String()), dontSendNotification);
+        version_.setFont(FontOptions(12.5f));
+        version_.setBorderSize({});
+        version_.setColour(Label::textColourId, waiting ? kWarn : kDim);
         setSize(520, 710);
         refresh();
         startTimerHz(20);
@@ -133,11 +139,6 @@ public:
 
     void paint(Graphics& g) override {
         g.fillAll(kBack);
-        const bool waiting = newer_.isNotEmpty() && newer_ != SAMEROOM_VERSION;
-        g.setColour(waiting ? kWarn : kDim);
-        g.setFont(FontOptions(12.5f));
-        g.drawText("Version " SAMEROOM_VERSION + (waiting ? ". Version " + newer_ + " is installed: quit and reopen Logic to use it." : String()),
-                   20, 684, 480, 18, Justification::centredLeft);
         const bool chosen = p_.choice() != Processor::Choice::None;
         if (!chosen) {
             g.setColour(kDim);
@@ -201,6 +202,7 @@ public:
         producer_.setBounds(20, 96, 235, 56);
         singer_.setBounds(265, 96, 235, 56);
         help_.setBounds(385, 18, 115, 28);
+        version_.setBounds(20, 684, 480, 18);
         picture_.setBounds(20, 172, 480, 90);
         page_.setBounds(getLocalBounds());
         note_.setBounds(16, 48, 488, 40);
@@ -339,7 +341,7 @@ private:
         p_.relay().applyTo(p_.link().servers);
         const auto go = std::exchange(next_, nullptr);
         go();
-        if (p_.relay().state() == Relay::State::Failed && message_.isEmpty()) message_ = "The relay isn't answering, so this will only try a direct connection.";
+        if (p_.relay().state() == Relay::State::Failed && message_.isEmpty()) message_ = "Part of the connection service isn't answering. If this doesn't connect, wait a minute and try a new code.";
     }
 
     static String explain(::Meeting::Problem problem, bool prod) {
@@ -501,10 +503,6 @@ private:
             boxA_.setText(p_.meeting().code(), false);
             boxA_.applyColourToAllText(kText, true);
         }
-        if (mode == Mode::Connected) {
-            const String text = p_.link().relayed() ? "Connected through the relay" : "Connected";
-            if (boxA_.getText() != text) { boxA_.setText(text, false); boxA_.applyColourToAllText(kGood, true); }
-        }
 
         const bool swapping = mode == Mode::Swapping, idle = mode == Mode::Idle;
         boxA_.setVisible(mode != Mode::Hidden);
@@ -573,8 +571,7 @@ private:
     sameroom::Stats stats_;
     Guide guide_;
     bool guiding_ = false;
-    String newer_;
-    Label title_, note_, trimLabel_, voiceLabel_;
+    Label title_, note_, version_, trimLabel_, voiceLabel_;
     TextButton producer_{"I'm the producer"}, singer_{"I'm the singer"}, buttonA_, buttonB_,
                measure_{"Measure my interface delay"}, takes_{"Takes folder"}, relay_{"Relay"}, replay_, file_{"Show file"}, older_{"<"}, later_{">"}, back_{"Change role"};
     TextEditor boxA_, boxB_;

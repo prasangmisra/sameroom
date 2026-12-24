@@ -81,6 +81,20 @@ int main(int argc, char** argv) {
       juce::MemoryOutputStream o(st, false); t.writeToStream(o); }
     s.setStateInformation(st.getData(), (int) st.getSize());
 
+    auto window = [](Processor& p) {   // everything written in boxes and labels, in both roles' windows
+        std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
+        juce::StringArray t;
+        for (auto* c : e->getChildren()) {
+            if (auto* l = dynamic_cast<juce::Label*>(c); l && l->isVisible()) t.add(l->getText());
+            if (auto* b = dynamic_cast<juce::TextEditor*>(c); b && b->isVisible()) t.add(b->getText());
+        }
+        return t;
+    };
+    for (auto* p : {&a, &s}) {
+        const auto t = window(*p);
+        check(t.contains("Connected") && !t.joinIntoString(" ").containsIgnoreCase("relay"), "the window says just Connected");
+        check(t.contains("Version " SAMEROOM_VERSION), "and shows the version");
+    }
     run(1); expect(1, "Nothing is being recorded", "1-idle.png");
     play(2, 2.5); expect(1, "Live, not recording", "1-live.png"); shot(s, "singer-live.png"); stop(0.7);
     check(wavs() == 0 && a.takes().empty(), "playing without Record saves nothing");
