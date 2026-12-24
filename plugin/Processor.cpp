@@ -141,7 +141,7 @@ void Processor::keepLog(const sameroom::Stats& s) {
           << (link_.relayed() ? " through relay" : "") << (s.linked ? "" : " (silent)") << (link_.code().empty() || link_.foundPublicAddress() ? "" : ", no public address") << (link_.progress().empty() ? juce::String() : " [" + juce::String(link_.progress()) + "]") << relays[(int) relay_.state()] << meetings[(int) meeting_.state()] << ", audio " << (audio ? "running" : "NOT running")
           << ", logic " << (hostPlaying_ ? "playing" : "stopped") << ", " << passes[(int) s.pass]
           << (s.pastLoadedTrack ? ", past loaded track" : "") << (s.lateSamples > 0 ? ", vocal late" : "")
-          << (s.rateMismatch ? ", sample rates differ" : "") << (s.versionMismatch ? ", versions differ" : "")
+          << (s.rateMismatch ? ", sample rates differ (" + juce::String(s.rate) + " here, " + juce::String(s.peerRate) + " there)" : juce::String()) << (s.versionMismatch ? ", versions differ" : "")
           << (audio && songLevel() > 0.001f ? ", song heard" : ", song silent")
           << (audio && voiceLevel() > 0.001f ? ", voice heard" : ", voice silent");
     if (state == lastLogged_ && (s.pass == sameroom::Pass::Stopped || now - lastLogTime_ < 10000)) return;

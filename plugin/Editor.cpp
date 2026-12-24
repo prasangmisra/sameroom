@@ -175,9 +175,11 @@ private:
 
     void describe(String& head, String& sub, Colour& c) const {
         const bool prod = p_.choice() == Processor::Choice::Producer;
-        if (stats_.rateMismatch) {
-            head = "Sample rates differ"; c = kRec;
-            sub = "Both Logic projects must use the same sample rate. Change one of them.";
+        if (stats_.rateMismatch && stats_.linked) {
+            auto kHz = [](int rate) { return String(rate / 1000.0) + " kHz"; };
+            head = "Sample rates don't match"; c = kRec;
+            sub = "This project is " + kHz(stats_.rate) + ", your " + (prod ? "singer" : "producer") + "'s is " + kHz(stats_.peerRate)
+                + ". Recording can't work until both are the same: File > Project Settings > Audio.";
         } else if (!running_ && mode_ != Mode::Swapping && mode_ != Mode::Meeting) {   // while connecting, that matters more
             head = "No audio reaching SameRoom"; c = kWarn;
             sub = prod ? "Check that the blue power button above is on and that a send feeds this aux, then press play once."

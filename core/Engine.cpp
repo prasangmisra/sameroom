@@ -461,8 +461,8 @@ void Engine::handlePacket(const std::vector<uint8_t>& pkt) {
         c.u = r.get<int64_t>(); c.pos = r.get<int64_t>(); c.loopStart = r.get<int64_t>(); c.loopEnd = r.get<int64_t>();
         c.lead = r.get<int32_t>(); c.rate = r.get<uint32_t>();
         if (!r.ok) return;
-        rateOk_ = c.rate == rate_;
-        if (!rateOk_ || (lastEpochIn_ && (int32_t) (c.epoch - lastEpochIn_) < 0)) return;
+        peerRate_ = (int) c.rate;
+        if (c.rate != rate_ || (lastEpochIn_ && (int32_t) (c.epoch - lastEpochIn_) < 0)) return;
         lastEpochIn_ = c.epoch;
         clockIn_.put(c);
         break;
@@ -541,7 +541,7 @@ void Engine::handlePacket(const std::vector<uint8_t>& pkt) {
         if (!r.ok) return;
         peerLoopback_ = std::clamp(lb, 0, (int) rate_);
         peerPastLoaded_ = past != 0;
-        rateOk_ = rate == rate_;
+        peerRate_ = (int) rate;
         break;
     }
     default: break;
@@ -725,7 +725,9 @@ void Engine::solveCalibration() {
 Stats Engine::stats() const {
     const std::lock_guard<std::mutex> g(statsMutex_);
     auto s = stats_;
-    s.rateMismatch = !rateOk_;
+    s.rate = (int) rate_;
+    s.peerRate = peerRate_;
+    s.rateMismatch = s.peerRate != 0 && s.peerRate != s.rate;
     s.versionMismatch = !versionOk_;
     s.leadMs = (float) leadNow_ * 1000.0f / (float) rate_;
     s.lateSamples = late_;

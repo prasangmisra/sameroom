@@ -37,6 +37,7 @@ enum class Pass { Stopped, Learning, Take };
 struct Stats {
     bool linked = false;          // heard from the peer recently
     bool rateMismatch = false;
+    int rate = 0, peerRate = 0;   // this project's sample rate, and the other side's once known
     bool versionMismatch = false; // the other side runs a different SameRoom
     float rttMs = 0;
     float leadMs = 0;
@@ -142,8 +143,8 @@ private:
     bool heard_ = false;
 
     // shared
-    std::atomic<int> trim_{0}, loopback_{0}, peerLoopback_{0}, calState_{0};
-    std::atomic<bool> testClick_{false}, peerSeen_{false}, rateOk_{true}, versionOk_{true}, pastLoaded_{false}, peerPastLoaded_{false};
+    std::atomic<int> trim_{0}, loopback_{0}, peerLoopback_{0}, calState_{0}, peerRate_{0};
+    std::atomic<bool> testClick_{false}, peerSeen_{false}, versionOk_{true}, pastLoaded_{false}, peerPastLoaded_{false};
     std::atomic<float> monitor_{0}, srttMs_{0};
     std::atomic<uint32_t> epochNow_{0}, late_{0};
     std::atomic<int64_t> uNow_{0};
