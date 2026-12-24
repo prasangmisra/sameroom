@@ -28,8 +28,8 @@ Vocals travel as uncompressed 24-bit audio. Lost packets are resent before they 
 ## Singer setup
 1. Use the same project sample rate as the producer.
 2. Create an audio track with your microphone as input. Insert SameRoom, choose *I'm the singer*, and turn on input monitoring (I). There is no need to press play or record.
-3. Hear your own voice from your audio interface's direct monitoring, or use *My voice in headphones*.
-4. Hold the headphones against the microphone and press *Measure my interface delay*. Repeat this if you change buffer size or interface.
+3. Wear headphones, not speakers. You hear yourself as soon as input monitoring is on. If your audio interface also plays your voice (direct monitoring), set *My voice in headphones* to 0 so you don't hear it twice.
+4. Press *Measure my interface delay*, then hold the headphones against the microphone until it finishes. Repeat this if you change buffer size or interface.
 
 ## Connecting
 1. The producer presses *Create code* and tells the singer the short code, for example K7QM-4XPT.

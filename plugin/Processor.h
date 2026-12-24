@@ -61,7 +61,7 @@ private:
 
     std::atomic<Choice> choice_{Choice::None};
     std::atomic<int> trim_{0}, loopback_{0};
-    std::atomic<float> monitor_{0};
+    std::atomic<float> monitor_{1};   // the singer hears themselves as soon as input monitoring is on
     juce::String lastLogged_;
     juce::uint32 lastLogTime_ = 0;
     std::atomic<bool> hostPlaying_{false};

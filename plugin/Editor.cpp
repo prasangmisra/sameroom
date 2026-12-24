@@ -139,8 +139,8 @@ public:
         if (prod) panel.removeFromTop(40);   // the button is here
         else {
             g.setColour(kDim);
-            g.drawFittedText("Before you start: headphones on, input monitoring (I) on, and Measure my interface delay done once.\n"
-                             "During the song: just sing. You never press play or record.", panel.removeFromTop(66), Justification::topLeft, 3, 1.0f);
+            g.drawFittedText("Turn on I to hear yourself, and wear headphones, not speakers. Hear yourself twice? Set My voice in headphones to 0.\n"
+                             "Just sing. You never press play or record.", panel.removeFromTop(66), Justification::topLeft, 3, 1.0f);
         }
         if (guiding_ && guide_.progress >= 0) {
             auto bar = panel.withSizeKeepingCentre(panel.getWidth(), 10).toFloat();
@@ -250,10 +250,10 @@ private:
             c = guide_.tone == Guide::Tone::Good ? kGood : guide_.tone == Guide::Tone::Warn ? kWarn : guide_.tone == Guide::Tone::Rec ? kRec : kText;
         } else if (stats_.calibrating) {
             head = "Measuring"; c = kWarn;
-            sub = "Hold one headphone cup against the microphone until this finishes.";
+            sub = "Hold one headphone cup against the microphone now, until this finishes. Your own voice is muted meanwhile.";
         } else if (measured_) {
             head = "Measured: " + String(stats_.loopbackMs, 1) + " ms"; c = kGood;
-            sub = "Your vocal will be corrected by this much. Measure again if you change interface or buffer size.";
+            sub = "Take the headphones away from the microphone now. Your vocal will be corrected by this much. Measure again if you change interface or buffer size.";
         } else if (stats_.calibrationFailed && stats_.microphoneSilent) {
             head = "Microphone is silent"; c = kWarn;
             sub = "Check this track's input, and that Logic is allowed to use the microphone in System Settings > Privacy & Security.";
@@ -292,7 +292,8 @@ private:
                                                                       : "Your voice is being saved, in time. Your producer stops the song when the part is done.";
         } else {
             head = "Connected and ready"; c = kGood;
-            sub = stats_.loopbackMs > 0 ? "Your producer can hear you. Wait for them to start the song."
+            sub = p_.monitor() <= 0 ? "Your own voice is turned off. To hear yourself, raise My voice in headphones below."
+                : stats_.loopbackMs > 0 ? "Your producer can hear you. Wait for them to start the song."
                                         : "Press Measure my interface delay once, below. Without it your vocal lands slightly late.";
         }
     }

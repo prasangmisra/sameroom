@@ -230,7 +230,7 @@ void Processor::getStateInformation(juce::MemoryBlock& out) {
     t.setProperty("trim", trim_.load(), nullptr);
     t.setProperty("loopback", loopback_.load(), nullptr);
     t.setProperty("rate", rate_, nullptr);
-    t.setProperty("monitor", monitor_.load(), nullptr);
+    t.setProperty("ownVoice", monitor_.load(), nullptr);
     juce::MemoryOutputStream s(out, false);
     t.writeToStream(s);
 }
@@ -241,7 +241,9 @@ void Processor::setStateInformation(const void* d, int n) {
     trim_ = t.getProperty("trim", 0);
     const double saved = t.getProperty("rate", 0.0);
     loopback_ = (int) ((int) t.getProperty("loopback", 0) * (rate_ > 0 && saved > 0 ? rate_ / saved : 1.0));
-    monitor_ = t.getProperty("monitor", 0.0f);
+    // Up to 0.2.4 this was saved as "monitor" and began at 0, so a 0 there was rarely anybody's choice.
+    const float before = t.getProperty("monitor", 0.0f);
+    monitor_ = t.getProperty("ownVoice", before > 0 ? before : 1.0f);
     const auto c = (Choice) juce::jlimit(0, 2, (int) t.getProperty("role", 0));
     if (c != choice_) choose(c);
     else { setTrim(trim_); setMonitor(monitor_); const juce::ScopedLock g(engineLock_); if (engine_) engine_->setLoopback(loopback_); }

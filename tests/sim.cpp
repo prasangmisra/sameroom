@@ -198,13 +198,34 @@ static void calibration() {
     std::puts("Interface delay measurement");
     for (int lb : {300, 1111, 5000}) {
         World w(100, 5, 0, 128, 128, lb, 0, 900);
-        w.s->setLoopback(0);
-        w.run(1); w.s->startCalibration(); w.run(4);
+        w.s->setLoopback(0); w.s->setMonitor(1);   // own voice on must not disturb it
+        w.run(1); w.s->startCalibration(); w.run(7);
         CHECK(w.s->loopback() == lb, "true %d samples, measured %d", lb, w.s->loopback());
     }
     World w(100, 5, 0, 128, 128, 500, 0, 901);
-    w.sing = false; w.run(1); w.s->startCalibration(); w.run(4);
+    w.sing = false; w.run(1); w.s->startCalibration(); w.run(7);
     CHECK(w.s->stats().calibrationFailed && w.s->loopback() == 500, "silence is reported as a failure and keeps the old value");
+}
+
+// Input monitoring alone must be enough to hear yourself, and measuring must not howl.
+static void ownVoice() {
+    std::puts("Hearing yourself");
+    constexpr int R = 48000, B = 128;
+    Engine s(Engine::Role::Singer, R, "");
+    s.setMonitor(1);
+    std::vector<float> in((size_t) B, 0.25f), l((size_t) B), r((size_t) B);
+    int64_t now = 0;
+    auto run = [&](double sec) { for (int k = 0; k < (int) (sec * R / B); ++k) { s.process(in.data(), in.data(), l.data(), r.data(), B, {}); s.tick(now += 2667); } };
+    run(1);
+    CHECK(l[0] == 0.25f && r[0] == 0.25f, "heard in both ears at full level, not connected");
+    s.startCalibration(); run(1);
+    CHECK(l[0] == 0, "muted while the headphones are held to the microphone");
+    run(5.5);
+    CHECK(!s.stats().calibrating && l[0] == 0, "still muted just after measuring");
+    run(5);
+    CHECK(l[0] == 0.25f, "back by itself");
+    s.setMonitor(0); run(0.1);
+    CHECK(l[0] == 0, "off when the slider is at 0");
 }
 
 static void bounce() {
@@ -263,6 +284,7 @@ int main() {
     firstPass("hotspot through a relay", 30, 30, 0.01, 4);
     firstPass("bad Wi-Fi", 160, 60, 0.03, 5);
     calibration();
+    ownVoice();
     bounce();
     std::printf("\n%s (%d failed)\n", failures ? "FAILED" : "ALL PASSED", failures);
     return failures != 0;

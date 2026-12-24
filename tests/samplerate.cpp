@@ -40,6 +40,13 @@ int main() {
     s.prepareToPlay(48000, 256);   // what Logic does when the project's rate is changed
     check(until([&] { return a.stats().linked && s.stats().linked && s.stats().peerRate == 48000 && !a.stats().rateMismatch && !s.stats().rateMismatch; }, 10000),
           "matching the rates clears it on both sides, without new codes");
+    // Projects saved before 0.2.5 hold a 0 that nobody chose. A 0 saved since then is a choice.
+    auto restored = [](const char* key, double v) {
+        juce::ValueTree t("SameRoom"); t.setProperty("role", 2, nullptr); t.setProperty(key, v, nullptr);
+        juce::MemoryBlock b; { juce::MemoryOutputStream o(b, false); t.writeToStream(o); }
+        Processor p; p.setStateInformation(b.getData(), (int) b.getSize()); return p.monitor();
+    };
+    check(Processor().monitor() == 1 && restored("monitor", 0) == 1 && restored("monitor", 0.5) == 0.5f && restored("ownVoice", 0) == 0, "own voice is on by default, also in older projects");
     std::cout << (failed ? "FAILED\n" : "PASSED\n");
     return failed;
 }

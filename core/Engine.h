@@ -187,6 +187,8 @@ private:
     std::deque<std::pair<int64_t, std::unique_ptr<SongCache>>> retired_;   // the audio thread may still be reading
     std::vector<float> calOut_, calIn_;
     size_t calPos_ = 0;
+    int64_t calWait_ = 0, quiet_ = 0;   // the singer's own voice stays muted while the headphones are at the microphone
+    float ownGain_ = 0;
 
     mutable std::mutex statsMutex_;
     Stats stats_;

@@ -53,6 +53,7 @@ int main(int argc, char** argv) {
     };
     juce::MemoryBlock st;   // set the known one-block loopback through the saved state
     { juce::ValueTree t("SameRoom"); t.setProperty("role", 2, nullptr); t.setProperty("loopback", B, nullptr); t.setProperty("rate", 48000.0, nullptr);
+      t.setProperty("ownVoice", 0.0, nullptr);   // here the headphones are wired straight to the microphone
       juce::MemoryOutputStream o(st, false); t.writeToStream(o); }
     s.setStateInformation(st.getData(), (int) st.getSize());
 

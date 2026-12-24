@@ -329,9 +329,10 @@ void Engine::processSinger(const float* inL, const float*, float* outL, float* o
 
     // Capture first: hosts may hand us the same memory for input and output.
     const int loopback = loopback_;
-    if (calState_ == 1) { calPos_ = 0; calState_ = 2; }
+    if (calState_ == 1) { calPos_ = 0; calWait_ = 3 * (int64_t) rate_; calState_ = 2; }   // time to get the headphones to the microphone
     const bool calibrating = calState_ == 2;
-    const float monitor = monitor_;
+    const float monitor = monitor_, fadeIn = 1.0f / (0.5f * (float) rate_), fadeOut = 1.0f / (0.01f * (float) rate_);
+    if (calState_ != 0) quiet_ = 4 * (int64_t) rate_;   // and to take them away again
     const float step = 1.0f / (0.005f * (float) rate_), decay = std::exp(-1.0f / (0.002f * (float) rate_));
 
     for (int i = 0; i < n; ++i) {
@@ -351,7 +352,8 @@ void Engine::processSinger(const float* inL, const float*, float* outL, float* o
         float l = 0, r = 0;
         bool got = false;
         if (calibrating) {
-            if (calPos_ < calOut_.size()) {
+            if (calWait_ > 0) --calWait_;
+            else if (calPos_ < calOut_.size()) {
                 calIn_[calPos_] = mic;
                 l = r = calOut_[calPos_++];
                 if (calPos_ == calOut_.size()) calState_ = 3;
@@ -373,8 +375,12 @@ void Engine::processSinger(const float* inL, const float*, float* outL, float* o
         }
         if (got || calibrating) { lastL_ = l; lastR_ = r; }
         else { lastL_ *= decay; lastR_ *= decay; l = lastL_; r = lastR_; }
-        outL[i] = l + mic * monitor;
-        outR[i] = r + mic * monitor;
+        // Headphones held against the microphone would howl if the voice came straight back.
+        if (quiet_ > 0) { --quiet_; ownGain_ = std::max(0.0f, ownGain_ - fadeOut); }
+        else ownGain_ = std::min(1.0f, ownGain_ + fadeIn);
+        const float own = mic * monitor * ownGain_;
+        outL[i] = l + own;
+        outR[i] = r + own;
     }
     nextU_ += n;
     localClock_ += n;

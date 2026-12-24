@@ -216,9 +216,9 @@ public:
             "To punch in live, play a part once, then play it again from about 4 bars early. That second time the vocal arrives in time."}
           : StringArray{
             "Make an audio track with your microphone as its input and insert SameRoom on it.",
-            "Turn on input monitoring (I). You never press play or record, your producer does.",
-            "Listen on headphones. Hear yourself through your interface's direct monitoring, or turn up My voice in headphones.",
-            "Hold the headphones to the microphone and press Measure my interface delay. Do this once per setup.",
+            "Turn on input monitoring (I) to hear yourself and be heard. You never press play or record, your producer does.",
+            "Wear headphones, not speakers. If your interface also plays your voice (direct monitoring), set My voice in headphones to 0.",
+            "Press Measure my interface delay, then hold the headphones to the microphone. Do this once per setup.",
             "Sing with what you hear."};
         AttributedString s;
         s.setWordWrap(AttributedString::byWord);
