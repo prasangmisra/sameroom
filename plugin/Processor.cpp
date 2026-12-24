@@ -148,7 +148,7 @@ void Processor::keepLog(const sameroom::Stats& s) {
     lastLogged_ = state;
     lastLogTime_ = now;
     note(state + ", round trip " + juce::String(s.rttMs, 0) + " ms, early by " + juce::String(s.marginMs, 0)
-                    + " ms, missed " + juce::String((int) s.lateSamples) + " samples, loaded " + juce::String(s.loadedSeconds, 0) + " s");
+                    + " ms, missed " + juce::String((int) s.lateSamples) + " samples, gaps " + juce::String((int) s.gapSamples) + " samples, jitter " + juce::String(s.jitterMs, 0) + " ms, interface " + juce::String(s.loopbackMs, 1) + " ms, resent " + juce::String((int) s.resent) + ", loaded " + juce::String(s.loadedSeconds, 0) + " s");
 }
 
 void Processor::note(const juce::String& line) const {

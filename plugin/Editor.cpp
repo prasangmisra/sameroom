@@ -225,12 +225,14 @@ private:
             else if (prod && stats_.lateSamples > 0) { c = kWarn; sub = "Some audio came too late for Logic. The complete take will be in the takes folder shortly."; }
             else sub = prod ? "The vocal is landing in time. Record and punch as usual." : "Sing with what you hear.";
         } else if (stats_.pass == Pass::Learning) {
-            head = "Loading this section"; c = kWarn;
-            sub = prod ? "Don't record yet, the vocal is late on this pass. Play it again to record." : "Have a listen. Recording starts on the next pass.";
+            head = "Loading, don't record yet"; c = kWarn;
+            sub = prod ? "The vocal plays " + String(stats_.delayMs / 1000.0, 1) + " s late on this pass. Stop, go back to the same spot and play again to record it in time."
+                       : "Just listen. When the producer plays this section again it says Take, and your vocal lands in time.";
         } else {
             head = "Stopped";
-            sub = prod ? "Start playback at least " + String(jlimit(1, 4, (int) std::ceil(0.3 + stats_.rttMs * 0.004 + 0.2))) + " s before the singer's first line."
-                       : "Your producer can hear you. Wait for them to start the song.";
+            sub = prod ? "Start playback at least " + String(jlimit(1, 4, (int) std::ceil(stats_.rttMs * 0.004 + jmax(0.3, stats_.jitterMs * 0.004 + 0.1) + 0.2))) + " s before the singer's first line."
+                       : stats_.loopbackMs > 0 ? "Your producer can hear you. Wait for them to start the song."
+                                               : "Before you record, press Measure my interface delay once. Without it your vocal lands slightly late.";
         }
     }
 

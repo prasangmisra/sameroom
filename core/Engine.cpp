@@ -95,6 +95,7 @@ Engine::Engine(Role role, uint32_t rate, std::string folder)
     cur_.rate = rate;
     // Starting anywhere but 1 keeps a restarted producer from reusing the singer's current epoch.
     cur_.epoch = role == Role::Producer ? 1 + (std::random_device{}() & 0x3fffff) : 0;
+    if (role == Role::Producer) cur_.lead = talkLead();
     epochNow_ = cur_.epoch;
     calOut_.assign((size_t) (rate * 3), 0.0f);
     calIn_.assign((size_t) (rate * 3), 0.0f);
@@ -138,6 +139,12 @@ void Engine::append(Chunk& acc, Chunk::Type type, uint32_t epoch, int64_t u, int
     if (((gridKey + 1) & (grid - 1)) == 0) flush(acc);
 }
 
+// While stopped the singer hears the producer this much late: enough for uneven
+// arrival and for the repeat of a lost packet.
+int32_t Engine::talkLead() const {
+    return -(int32_t) (std::clamp(40 + 1.5 * jitterMs_, 70.0, 250.0) * rate_ / 1000.0);
+}
+
 void Engine::beginEpoch(bool playing, const HostState& h) {
     ++cur_.epoch;
     cur_.playing = playing;
@@ -147,21 +154,25 @@ void Engine::beginEpoch(bool playing, const HostState& h) {
     cur_.loopStart = h.loopStart;
     cur_.loopEnd = h.loopEnd;
     cur_.ahead = 0;
-    const double ms = rate_ / 1000.0, rtt = srttMs_;
+    const double ms = rate_ / 1000.0, rtt = srttMs_, jitter = jitterMs_;
     if (!playing) {
-        cur_.lead = -(int32_t) (40 * ms);
+        cur_.lead = talkLead();
     } else {
         // Far enough ahead for three resends of a lost packet to still arrive in time.
-        const auto lead = (int32_t) (std::clamp(4 * rtt + 300, 400.0, 3000.0) * ms);
+        const auto lead = (int32_t) (std::clamp(4 * rtt + std::max(300.0, 4 * jitter + 100), 400.0, 3000.0) * ms);
         bool loaded = peerSeen_;
         for (int64_t k = 0; loaded && k < 2 * (int64_t) rate_; k += kGrid)
             loaded = cache_.isDelivered(advance(cur_, h.pos, lead + k));
         cur_.ahead = loaded;
-        cur_.lead = loaded ? lead : -(int32_t) ((rtt + 80) * ms);
+        // While loading, late is harmless but a hole is heard, so leave room for three resends here too.
+        const auto behind = (int32_t) (std::clamp(3 * (rtt + jitter) + jitter + 30, 200.0, 2500.0) * ms);
+        cur_.lead = loaded ? lead : -behind;
     }
+    delay_ = 0;
     nextU_ = 0;
     heard_ = false;
     late_ = 0;
+    gaps_ = 0;
     epochNow_ = cur_.epoch;
     leadNow_ = cur_.lead;
     passNow_ = playing ? (cur_.ahead ? 2 : 1) : 0;
@@ -216,7 +227,15 @@ void Engine::processProducer(const float* inL, const float* inR, float* outL, fl
 
     const double ms = rate_ / 1000.0;
     int64_t delay = 0;
-    if (!cur_.ahead) delay = (int64_t) (-cur_.lead + peerLoopback_ + (srttMs_ + (cur_.playing ? srttMs_ + 80 : 60)) * ms);
+    if (!cur_.ahead) {
+        // The round trip is measured afresh all the time. Following every small change would
+        // chop the vocal, so only move when the delay has become clearly wrong.
+        const double jitter = jitterMs_, spare = cur_.playing ? 2 * (srttMs_ + jitter) + 60 : 40 + 1.5 * jitter;
+        const auto want = (int64_t) (-cur_.lead + peerLoopback_ + (srttMs_ + spare) * ms);
+        if (delay_ == 0 || want > delay_ + (int64_t) (0.5 * spare * ms) || want < delay_ - (int64_t) ((spare + 100) * ms)) delay_ = want;
+        delay = delay_;
+    }
+    delayNow_ = (int) delay;
     const int trim = cur_.ahead ? trim_.load() : 0;
     const bool click = testClick_;
 
@@ -230,7 +249,7 @@ void Engine::processProducer(const float* inL, const float* inR, float* outL, fl
         float v = 0;
         const bool got = ring_.get(cur_.epoch, u - delay + trim, v);
         if (got) heard_ = true;
-        else if (heard_ && cur_.ahead) late_.fetch_add(1, std::memory_order_relaxed);
+        else if (heard_) (cur_.ahead ? late_ : gaps_).fetch_add(1, std::memory_order_relaxed);
         if (click) {
             const auto p = pos + trim;
             v = cur_.playing && ((p % rate_) + rate_) % rate_ == 0 ? 0.9f : 0.0f;
@@ -262,6 +281,7 @@ void Engine::acceptClock(const SongClock& c) {
         gain_ = 0;
         drift_ = 0; driftN_ = 0; behindN_ = 0;
         pastLoaded_ = false;
+        gaps_ = 0;
         epochNow_ = c.epoch;
         leadNow_ = c.lead;
         passNow_ = c.playing ? (c.ahead ? 2 : 1) : 0;
@@ -273,7 +293,7 @@ void Engine::acceptClock(const SongClock& c) {
     if (c.playing) {
         // Normally never jump during playback, that would break the take. But if this
         // computer froze for so long that every vocal now arrives too late, skip ahead.
-        const double spare = c.ahead ? c.lead - srttMs_ * rate_ / 1000.0 : 0.1 * rate_;
+        const double spare = c.ahead ? c.lead - srttMs_ * rate_ / 1000.0 : 0.2 * rate_;
         behindN_ = e > std::max(0.06 * rate_, 0.6 * spare) ? behindN_ + 1 : 0;
         if (behindN_ >= 10) {
             nextU_ += (int64_t) e;
@@ -333,6 +353,7 @@ void Engine::processSinger(const float* inL, const float*, float* outL, float* o
             if (cur_.playing) {
                 got = u >= 0 && cache_.get(nextPos_, l, r);
                 if (!got && cur_.ahead) pastLoaded_ = true;
+                else if (!got && u >= 0) gaps_.fetch_add(1, std::memory_order_relaxed);
                 nextPos_ = advance(cur_, nextPos_, 1);
             } else {
                 // Talkback samples are packed as mono pairs in the ring.
@@ -534,6 +555,7 @@ void Engine::handlePacket(const std::vector<uint8_t>& pkt) {
         rttvar_ += (std::abs(ms - srtt_) - rttvar_) / 4;
         srtt_ += (ms - srtt_) / 8;
         srttMs_ = (float) srtt_;
+        jitterMs_ = (float) std::clamp(4 * rttvar_, 20.0, 400.0);
         break;
     }
     case pktStatus: {
@@ -556,6 +578,11 @@ void Engine::acknowledge(Reliable& rx, uint32_t stream) {
     w.put(stream); w.put(rx.cum);
     for (auto v : rx.got) w.put(v);
     sendPacket(b);
+}
+
+void Engine::sendTalk(std::vector<uint8_t> b) {
+    sendPacket(b);
+    talkAgain_.emplace_back(now_ + 20000, std::move(b));   // apart, so one hiccup doesn't lose both
 }
 
 void Engine::pump(Reliable& t, double rto) {
@@ -596,13 +623,13 @@ void Engine::tick(int64_t now) {
             Writer w{b};
             w.put(c.epoch); w.put(c.u); w.put((uint8_t) c.n);
             for (int i = 0; i < c.n; ++i) w.s24(toInt24(0.5f * (c.d[i * 2] + c.d[i * 2 + 1])));
-            sendPacket(b);
+            sendTalk(std::move(b));
         } else {
             std::array<int32_t, kVocalMax> s;
             for (int i = 0; i < c.n; ++i) s[(size_t) i] = toInt24(c.d[i]);
             if (c.playing) writeTake(c.epoch, c.pos, c.u - c.runU, s.data(), c.n);
             if (!peer_) continue;
-            // Takes are repeated until they arrive. Talk while stopped is sent once, as
+            // Takes are repeated until they arrive. Talk while stopped is just sent twice, as
             // late talk is useless and must never queue up in front of a take.
             auto* stream = c.playing ? &vocalTx_[c.epoch] : nullptr;
             auto b = header(pktVocal);
@@ -610,11 +637,16 @@ void Engine::tick(int64_t now) {
             w.put(c.epoch); w.put(c.playing); w.put(stream ? stream->nextSeq() : 0u);
             w.put(c.u); w.put(c.runU); w.put(c.pos); w.put(c.n);
             for (int i = 0; i < c.n; ++i) w.s24(s[(size_t) i]);
-            if (!stream) { sendPacket(b); continue; }
+            if (!stream) { sendTalk(std::move(b)); continue; }
             Reliable::Item it;
             it.bytes = std::move(b);
             stream->items.push_back(std::move(it));
         }
+    }
+
+    while (!talkAgain_.empty() && talkAgain_.front().first <= now) {
+        sendPacket(talkAgain_.front().second);
+        talkAgain_.pop_front();
     }
 
     // Tell the singer where the song is, at once when something changes.
@@ -731,6 +763,9 @@ Stats Engine::stats() const {
     s.versionMismatch = !versionOk_;
     s.leadMs = (float) leadNow_ * 1000.0f / (float) rate_;
     s.lateSamples = late_;
+    s.gapSamples = gaps_;
+    s.delayMs = (float) delayNow_ * 1000.0f / (float) rate_;
+    s.jitterMs = jitterMs_;
     s.pastLoadedTrack = role_ == Role::Singer ? pastLoaded_ : peerPastLoaded_;
     s.loopbackMs = (float) (role_ == Role::Singer ? loopback_ : peerLoopback_) * 1000.0f / (float) rate_;
     s.calibrating = calState_ != 0;

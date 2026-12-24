@@ -184,7 +184,8 @@ static void session(const char* name, double ow, double jit, double loss, int ba
     // Changing the mix updates the singer on the following pass.
     w.ver = 1; w.pos = 4 * R; w.playing = true; w.run(10); w.playing = false; w.run(4);
     w.recorded.clear(); w.pos = 4 * R; w.playing = true; w.rec = true; w.run(9);
-    auto [g4, b4] = w.score(firstVocal, 13 * R);
+    // The head start follows the network, so this take has its own first vocal sample.
+    auto [g4, b4] = w.score(4 * R + (int64_t) (w.a->stats().leadMs * R / 1000) + 2048, 13 * R);
     CHECK(b4 == 0 && g4 > 6 * R, "changed mix reaches the singer on the next pass (%lld wrong)", (long long) b4);
     w.playing = false; w.rec = false;
 

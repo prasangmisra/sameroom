@@ -43,6 +43,9 @@ struct Stats {
     float leadMs = 0;
     float marginMs = 0;           // how early vocals arrive during a take
     float loadedSeconds = 0;      // backing track the singer has
+    uint32_t gapSamples = 0;      // missing sound outside a take: the song for the singer, the vocal for the producer
+    float delayMs = 0;            // producer: how late the vocal plays when this is not a take
+    float jitterMs = 0;           // how unevenly packets arrive
     uint32_t lateSamples = 0;     // vocal samples missing when Logic needed them, this take
     bool pastLoadedTrack = false; // singer ran beyond the loaded backing track
     float loopbackMs = 0;         // singer's own interface delay
@@ -98,6 +101,7 @@ private:
 
     void processProducer(const float*, const float*, float*, float*, int, const HostState&);
     void processSinger(const float*, const float*, float*, float*, int);
+    int32_t talkLead() const;
     void beginEpoch(bool playing, const HostState&);
     void acceptClock(const SongClock&);
     void pushRun(bool sameEpoch);
@@ -132,6 +136,7 @@ private:
     // audio thread state
     SongClock cur_;
     int64_t nextU_ = 0, nextPos_ = 0;
+    int64_t delay_ = 0;       // producer, outside a take: how far back the vocal is read. Moving it is audible.
     bool pending_ = false;
     int64_t pendingPos_ = 0;
     Chunk accA_, accB_;
@@ -145,10 +150,10 @@ private:
     // shared
     std::atomic<int> trim_{0}, loopback_{0}, peerLoopback_{0}, calState_{0}, peerRate_{0};
     std::atomic<bool> testClick_{false}, peerSeen_{false}, versionOk_{true}, pastLoaded_{false}, peerPastLoaded_{false};
-    std::atomic<float> monitor_{0}, srttMs_{0};
-    std::atomic<uint32_t> epochNow_{0}, late_{0};
+    std::atomic<float> monitor_{0}, srttMs_{0}, jitterMs_{60};
+    std::atomic<uint32_t> epochNow_{0}, late_{0}, gaps_{0};
     std::atomic<int64_t> uNow_{0};
-    std::atomic<int> passNow_{0}, leadNow_{0};
+    std::atomic<int> passNow_{0}, leadNow_{0}, delayNow_{0};
 
     // network thread state
     std::mutex inMutex_;
@@ -156,6 +161,8 @@ private:
     std::unique_ptr<Reliable> tx_, rx_;              // the backing track
     std::map<uint32_t, Reliable> vocalTx_, vocalRx_;  // one per take, so an old one never holds up the next
     void pump(Reliable&, double rto);
+    void sendTalk(std::vector<uint8_t>);
+    std::deque<std::pair<int64_t, std::vector<uint8_t>>> talkAgain_;
     SongClock clock_; bool clockValid_ = false; int clockBurst_ = 0;
     uint32_t peer_ = 0, lastEpochIn_ = 0;
     int64_t now_ = 0, lastHeard_ = -1, lastClock_ = 0, lastPing_ = 0, lastStatus_ = 0, lastAck_ = 0, lastCount_ = 0;

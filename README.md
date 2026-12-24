@@ -40,8 +40,8 @@ A code works once and expires after an hour. One wrong try cancels it, so just c
 Audio goes directly between the two computers when their networks allow it, and through a relay when they don't. It is encrypted either way. If the code service can't be reached, the producer gets a long invite to send in a chat instead.
 
 ## Recording
-1. Play the section once. The plugin shows *Loading this section*. Bouncing the project should load it all at once.
-2. Play it again and it shows *Take*. Record and punch as usual.
+1. Play the section once. The plugin shows *Loading, don't record yet*, and the vocal is late on this pass. Bouncing the project should load it all at once.
+2. Stop, go back to the same spot and play again. When it shows *Take*, record and punch as usual.
 3. Start playback a bar or two early. The singer joins a second or two into the song, because of the head start.
 
 ## Check the alignment once
