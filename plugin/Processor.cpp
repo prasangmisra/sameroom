@@ -1,0 +1,198 @@
+#include "Processor.h"
+
+using sameroom::Engine;
+
+juce::AudioProcessorEditor* makeEditor(Processor&);
+
+Processor::Processor()
+    : AudioProcessor(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo())
+                                      .withOutput("Output", juce::AudioChannelSet::stereo())),
+      Thread("SameRoom network") {
+    link_.onReceive = [this](const uint8_t* d, size_t n) {
+        const juce::ScopedLock g(engineLock_);
+        if (engine_) engine_->receive(d, n);
+    };
+    startThread(Thread::Priority::high);
+}
+
+Processor::~Processor() {
+    stopThread(2000);
+    link_.close();
+}
+
+juce::File Processor::takeFolder() {
+    return juce::File::getSpecialLocation(juce::File::userMusicDirectory).getChildFile("SameRoom Takes");
+}
+
+void Processor::rebuild() {
+    std::shared_ptr<Engine> fresh;
+    if (rate_ > 0 && choice_ != Choice::None) {
+        const auto folder = takeFolder();
+        folder.createDirectory();
+        fresh = std::make_shared<Engine>(choice_ == Choice::Producer ? Role::Producer : Role::Singer,
+                                         (uint32_t) rate_, folder.getFullPathName().toStdString());
+        fresh->setTrim(trim_);
+        fresh->setLoopback(loopback_);
+        fresh->setMonitor(monitor_);
+        fresh->send = [this](const uint8_t* d, size_t n) { link_.send(d, n); };
+    }
+    // The old engine is destroyed after both locks are released.
+    const juce::ScopedLock audio(getCallbackLock());
+    const juce::ScopedLock g(engineLock_);
+    engine_.swap(fresh);
+}
+
+void Processor::choose(Choice c) {
+    if (c == choice_) return;
+    link_.close();
+    choice_ = c;
+    rebuild();
+}
+
+void Processor::prepareToPlay(double rate, int block) {
+    scratch_.setSize(2, std::max(block, 4096));
+    if (rate == rate_ && engine_) return;   // keep the session alive when only the buffer size changes
+    if (rate_ > 0 && rate != rate_) loopback_ = (int) (loopback_ * rate / rate_);
+    rate_ = rate;
+    rebuild();
+}
+
+bool Processor::isBusesLayoutSupported(const BusesLayout& l) const {
+    const auto in = l.getMainInputChannelSet(), out = l.getMainOutputChannelSet();
+    const auto mono = juce::AudioChannelSet::mono(), stereo = juce::AudioChannelSet::stereo();
+    return (in == mono && (out == mono || out == stereo)) || (in == stereo && out == stereo);
+}
+
+void Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
+    const juce::ScopedNoDenormals nd;
+    lastBlock_ = juce::jmax<juce::uint32>(1, juce::Time::getMillisecondCounter());
+    const int n = buffer.getNumSamples(), outs = getTotalNumOutputChannels(), ins = getTotalNumInputChannels();
+    if (!engine_ || n == 0) {
+        for (int ch = ins; ch < outs; ++ch) buffer.clear(ch, 0, n);
+        return;   // until a role is chosen the plugin passes audio through
+    }
+
+    sameroom::HostState h;
+    h.offline = isNonRealtime();
+    if (auto* ph = getPlayHead())
+        if (const auto p = ph->getPosition()) {
+            h.playing = p->getIsPlaying();
+            h.pos = p->getTimeInSamples().orFallback(0);
+            const auto loop = p->getLoopPoints();
+            const auto ppq = p->getPpqPosition();
+            const auto bpm = p->getBpm();
+            if (p->getIsLooping() && loop && ppq && bpm && *bpm > 0 && loop->ppqEnd > loop->ppqStart) {
+                const double perBeat = getSampleRate() * 60.0 / *bpm;
+                h.looping = true;
+                h.loopStart = h.pos + (juce::int64) std::llround((loop->ppqStart - *ppq) * perBeat);
+                h.loopEnd = h.pos + (juce::int64) std::llround((loop->ppqEnd - *ppq) * perBeat);
+            }
+        }
+
+    hostPlaying_ = h.playing;
+    const float fall = std::exp(-(float) n / (0.3f * (float) getSampleRate()));
+    levelIn_ = juce::jmax(levelIn_ * fall, buffer.getMagnitude(0, 0, n));
+
+    const int cap = scratch_.getNumSamples();
+    for (int at = 0; at < n; at += cap) {
+        const int m = std::min(cap, n - at);
+        const float* inL = buffer.getReadPointer(0, at);
+        const float* inR = ins > 1 ? buffer.getReadPointer(1, at) : inL;
+        engine_->process(inL, inR, scratch_.getWritePointer(0), scratch_.getWritePointer(1), m, h);
+        for (int ch = 0; ch < outs; ++ch)
+            buffer.copyFrom(ch, at, scratch_, std::min(ch, 1), 0, m);
+        h.pos += m;
+    }
+    levelOut_ = juce::jmax(levelOut_ * fall, buffer.getMagnitude(0, 0, n));
+}
+
+void Processor::run() {
+    bool wasConnected = false;
+    while (!threadShouldExit()) {
+        std::shared_ptr<Engine> e;
+        { const juce::ScopedLock g(engineLock_); e = engine_; }
+        if (e) {
+            const bool connected = link_.state() == sameroom::PeerLink::State::Connected;
+            if (connected && !wasConnected) e->onLinkOpened();
+            wasConnected = connected;
+            // Audio stopped mid-measurement: give up instead of waiting forever.
+            if (!audioRunning() && e->stats().calibrating) e->cancelCalibration();
+            e->tick((int64_t) (juce::Time::getMillisecondCounterHiRes() * 1000.0));
+            if (choice_ == Choice::Singer && e->loopback() > 0) loopback_ = e->loopback();
+            keepLog(e->stats());
+        }
+        wait(2);
+    }
+}
+
+// A short text history next to the takes, to trace what happened in a session.
+void Processor::keepLog(const sameroom::Stats& s) {
+    const auto now = juce::Time::getMillisecondCounter();
+    if (now - lastLogTime_ < 250) return;
+    static const char* const links[] = {"idle", "preparing", "waiting", "connected", "failed", "ended by peer"};
+    static const char* const passes[] = {"stopped", "learning", "take"};
+    const bool audio = audioRunning();
+    juce::String state;
+    state << (choice_ == Choice::Producer ? "producer" : "singer") << ", link " << links[(int) link_.state()]
+          << (link_.relayed() ? " through relay" : "") << (s.linked ? "" : " (silent)") << (link_.code().empty() || link_.foundPublicAddress() ? "" : ", no public address") << ", audio " << (audio ? "running" : "NOT running")
+          << ", logic " << (hostPlaying_ ? "playing" : "stopped") << ", " << passes[(int) s.pass]
+          << (s.pastLoadedTrack ? ", past loaded track" : "") << (s.lateSamples > 0 ? ", vocal late" : "")
+          << (s.rateMismatch ? ", sample rates differ" : "") << (s.versionMismatch ? ", versions differ" : "")
+          << (audio && songLevel() > 0.001f ? ", song heard" : ", song silent")
+          << (audio && voiceLevel() > 0.001f ? ", voice heard" : ", voice silent");
+    if (state == lastLogged_ && (s.pass == sameroom::Pass::Stopped || now - lastLogTime_ < 10000)) return;
+    lastLogged_ = state;
+    lastLogTime_ = now;
+    const auto file = takeFolder().getChildFile("SameRoom log.txt");
+    if (file.getSize() > 2000000) file.moveFileTo(takeFolder().getChildFile("SameRoom log (older).txt"));
+    file.appendText(juce::Time::getCurrentTime().toString(true, true, true, true) + "  " + state
+                    + ", round trip " + juce::String(s.rttMs, 0) + " ms, early by " + juce::String(s.marginMs, 0)
+                    + " ms, missed " + juce::String((int) s.lateSamples) + " samples, loaded " + juce::String(s.loadedSeconds, 0) + " s\n");
+}
+
+sameroom::Stats Processor::stats() const {
+    std::shared_ptr<Engine> e;
+    { const juce::ScopedLock g(engineLock_); e = engine_; }
+    return e ? e->stats() : sameroom::Stats{};
+}
+
+bool Processor::audioRunning() const {
+    const auto last = lastBlock_.load();
+    return last != 0 && juce::Time::getMillisecondCounter() - last < 1000;
+}
+
+bool Processor::calibrate() {
+    const juce::ScopedLock g(engineLock_);
+    if (!engine_ || !audioRunning()) return false;
+    engine_->startCalibration();
+    return true;
+}
+void Processor::setTrim(int s) { trim_ = s; const juce::ScopedLock g(engineLock_); if (engine_) engine_->setTrim(s); }
+void Processor::setMonitor(float v) { monitor_ = v; const juce::ScopedLock g(engineLock_); if (engine_) engine_->setMonitor(v); }
+void Processor::setTestClick(bool on) { const juce::ScopedLock g(engineLock_); if (engine_) engine_->setTestClick(on); }
+
+void Processor::getStateInformation(juce::MemoryBlock& out) {
+    juce::ValueTree t("SameRoom");
+    t.setProperty("role", (int) choice_.load(), nullptr);
+    t.setProperty("trim", trim_.load(), nullptr);
+    t.setProperty("loopback", loopback_.load(), nullptr);
+    t.setProperty("rate", rate_, nullptr);
+    t.setProperty("monitor", monitor_.load(), nullptr);
+    juce::MemoryOutputStream s(out, false);
+    t.writeToStream(s);
+}
+
+void Processor::setStateInformation(const void* d, int n) {
+    const auto t = juce::ValueTree::readFromData(d, (size_t) n);
+    if (!t.hasType("SameRoom")) return;
+    trim_ = t.getProperty("trim", 0);
+    const double saved = t.getProperty("rate", 0.0);
+    loopback_ = (int) ((int) t.getProperty("loopback", 0) * (rate_ > 0 && saved > 0 ? rate_ / saved : 1.0));
+    monitor_ = t.getProperty("monitor", 0.0f);
+    const auto c = (Choice) juce::jlimit(0, 2, (int) t.getProperty("role", 0));
+    if (c != choice_) choose(c);
+    else { setTrim(trim_); setMonitor(monitor_); const juce::ScopedLock g(engineLock_); if (engine_) engine_->setLoopback(loopback_); }
+}
+
+juce::AudioProcessorEditor* Processor::createEditor() { return makeEditor(*this); }
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new Processor(); }

@@ -1,0 +1,70 @@
+#pragma once
+#include "Relay.h"
+#include <Engine.h>
+#include <PeerLink.h>
+#include <juce_audio_utils/juce_audio_utils.h>
+
+class Processor : public juce::AudioProcessor, private juce::Thread {
+public:
+    Processor();
+    ~Processor() override;
+
+    using Role = sameroom::Engine::Role;
+    enum class Choice { None, Producer, Singer };
+
+    void choose(Choice);
+    Choice choice() const { return choice_; }
+    sameroom::PeerLink& link() { return link_; }
+    Relay& relay() { return relay_; }
+    sameroom::Stats stats() const;
+    bool calibrate();          // false when the DAW isn't running audio through the plugin
+    bool audioRunning() const;
+    float songLevel() const { return choice_ == Choice::Producer ? levelIn_ : levelOut_; }
+    float voiceLevel() const { return choice_ == Choice::Producer ? levelOut_ : levelIn_; }
+    void setTrim(int samples);
+    int trim() const { return trim_; }
+    void setMonitor(float gain);
+    float monitor() const { return monitor_; }
+    void setTestClick(bool);
+    static juce::File takeFolder();
+
+    void prepareToPlay(double, int) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported(const BusesLayout&) const override;
+    void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+    const juce::String getName() const override { return "SameRoom"; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    double getTailLengthSeconds() const override { return std::numeric_limits<double>::infinity(); }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram(int) override {}
+    const juce::String getProgramName(int) override { return {}; }
+    void changeProgramName(int, const juce::String&) override {}
+    void getStateInformation(juce::MemoryBlock&) override;
+    void setStateInformation(const void*, int) override;
+
+private:
+    void run() override;
+    void rebuild();
+    void keepLog(const sameroom::Stats&);
+
+    std::atomic<Choice> choice_{Choice::None};
+    std::atomic<int> trim_{0}, loopback_{0};
+    std::atomic<float> monitor_{0};
+    juce::String lastLogged_;
+    juce::uint32 lastLogTime_ = 0;
+    std::atomic<bool> hostPlaying_{false};
+    double rate_ = 0;
+    std::atomic<juce::uint32> lastBlock_{0};
+    std::atomic<float> levelIn_{0}, levelOut_{0};   // decaying peaks, for the picture
+    // Guards the engine pointer everywhere except in processBlock, which is
+    // protected by the processor's callback lock.
+    mutable juce::CriticalSection engineLock_;
+    std::shared_ptr<sameroom::Engine> engine_;
+    juce::AudioBuffer<float> scratch_;
+    Relay relay_;
+    sameroom::PeerLink link_;
+};
