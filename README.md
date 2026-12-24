@@ -35,13 +35,12 @@ Vocals travel as uncompressed 24-bit audio. Lost packets are resent before they 
 4. Hold the headphones against the microphone and press *Measure my interface delay*. Repeat this if you change buffer size or interface.
 
 ## Connecting
-1. The producer presses *Create invite*, then *Copy invite*, and sends the code in any chat.
-2. The singer pastes it into the box, presses *Connect now*, then *Copy reply*, and sends that back.
-3. The producer pastes the reply into the second box and presses *Connect now*.
+1. The producer presses *Create code* and tells the singer the short code, for example K7QM-4XPT.
+2. The singer types it in and presses *Connect now*. Both sides connect by themselves.
 
-Codes are private and work for one connection only. The **x** ends the connection for both.
+A code works once and expires after an hour. One wrong try cancels it, so just create a new one. The **x** ends the connection for both.
 
-If a network refuses direct connections, as many phone hotspots do, one of you can press *Relay* and enter a Cloudflare TURN key.
+Audio goes directly between the two computers when their networks allow it, and through a relay when they don't. It is encrypted either way. If the code service can't be reached, the producer gets a long invite to send in a chat instead.
 
 ## Recording
 1. Play the section once. The plugin shows *Loading this section*. Bouncing the project should load it all at once.
@@ -52,9 +51,11 @@ If a network refuses direct connections, as many phone hotspots do, one of you c
 On the producer's side tick *Send test click instead of vocal*, record a few seconds on the vocal track, and zoom in. A click should sit on each whole second of the project's sample count. If it is late by N samples, set *Move vocal earlier* to N.
 
 ## Known limits
-- Some strict networks refuse direct connections and need the relay. A network that blocks UDP altogether will still not work.
+- A network that blocks UDP altogether will not work, even with the relay.
 - If the project changes tempo inside a cycle region, the jump back may break the take.
 - While stopped, the producer can talk to the singer only through a microphone routed to Bus 20.
 
 ## Building
 `cmake -S . -B build && cmake --build build --config Release`, then `ctest --test-dir build`. Add `-DSAMEROOM_INSTALL=ON` to the first command to install the AU in `~/Library/Audio/Plug-Ins/Components`, with Logic closed.
+
+Short codes and the relay need the small Cloudflare service in `service/`. To use your own, copy `wrangler.example.jsonc` to `wrangler.jsonc`, deploy it, and build with `-DSAMEROOM_SERVICE=https://your-service`. Without it, the plugin uses the long invites.

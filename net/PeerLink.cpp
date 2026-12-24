@@ -1,9 +1,8 @@
 #include "PeerLink.h"
+#include "Seal.h"
 #include <algorithm>
 #include <cstring>
 #include <juice/juice.h>
-#include <monocypher.h>
-#include <random>
 
 namespace sameroom {
 
@@ -13,10 +12,6 @@ const char* const kAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvw
 
 constexpr uint8_t kGoodbye = 0xff;
 
-void randomBytes(uint8_t* p, size_t n) {
-    std::random_device rd;   // the operating system's secure generator on macOS and Linux
-    for (size_t i = 0; i < n; ++i) p[i] = (uint8_t) rd();
-}
 std::string encode(const std::vector<uint8_t>& in) {
     std::string out;
     uint32_t acc = 0; int bits = 0;
@@ -41,24 +36,24 @@ std::vector<uint8_t> decode(const std::string& text, const std::string& prefix) 
     }
     return out;
 }
-// Layout: 24 byte random nonce, 16 byte tag, ciphertext. The direction byte stops
-// a packet from being reflected back at its sender.
-std::vector<uint8_t> seal(const std::array<uint8_t, 32>& key, uint8_t direction, const uint8_t* d, size_t n) {
-    static thread_local std::array<uint8_t, 16> prefix = [] { std::array<uint8_t, 16> p; randomBytes(p.data(), p.size()); return p; }();
-    static thread_local uint64_t counter = 0;
-    std::vector<uint8_t> out(40 + n);
-    std::memcpy(out.data(), prefix.data(), 16);
-    ++counter;
-    for (int i = 0; i < 8; ++i) out[16 + (size_t) i] = (uint8_t) (counter >> (8 * i));
-    crypto_aead_lock(out.data() + 40, out.data() + 24, key.data(), out.data(), &direction, 1, d, n);
-    return out;
-}
-std::vector<uint8_t> unseal(const std::array<uint8_t, 32>& key, uint8_t direction, const uint8_t* d, size_t n) {
-    std::vector<uint8_t> out;
-    if (n <= 40) return out;
-    out.resize(n - 40);
-    if (crypto_aead_unlock(out.data(), d + 24, key.data(), d, &direction, 1, d + 40, n - 40) != 0) out.clear();
-    return out;
+// "local, public, relay, IPv6": the kinds of address in one side's description.
+std::string kinds(const std::string& sdp) {
+    std::string out;
+    auto add = [&](bool on, const char* what) { if (on) out += (out.empty() ? "" : ", ") + std::string(what); };
+    add(sdp.find("typ host") != std::string::npos, "local");
+    add(sdp.find("typ srflx") != std::string::npos, "public");
+    add(sdp.find("typ relay") != std::string::npos, "relay");
+    bool six = false;
+    for (size_t at = 0; (at = sdp.find("a=candidate:", at)) != std::string::npos; ++at) {
+        // Fields: foundation, component, protocol, priority, address
+        size_t p = at + 12;
+        for (int i = 0; i < 4 && p != std::string::npos; ++i) { p = sdp.find(' ', p); if (p != std::string::npos) ++p; }
+        if (p == std::string::npos) break;
+        const auto address = sdp.substr(p, sdp.find(' ', p) - p);
+        six |= address.find(':') != std::string::npos && (address[0] == '2' || address[0] == '3');
+    }
+    add(six, "IPv6");
+    return out.empty() ? "none" : out;
 }
 } // namespace
 
@@ -119,6 +114,7 @@ PeerLink::Accepted PeerLink::acceptInvite(const std::string& text) {
         return Accepted::NotACode;
     }
     used_.push_back(key);
+    { const std::lock_guard<std::mutex> g(codeMutex_); received_ = kinds(sdp); }
     return Accepted::Yes;
 }
 
@@ -127,7 +123,11 @@ bool PeerLink::acceptReply(const std::string& text) {
     const auto b = decode(text, kReply);
     const auto plain = unseal(key_, 2, b.data(), b.size());
     if (plain.empty()) return false;   // damaged, or an answer to an older invite
-    return juice_set_remote_description(agent_, std::string(plain.begin(), plain.end()).c_str()) == 0;
+    const std::string sdp(plain.begin(), plain.end());
+    if (juice_set_remote_description(agent_, sdp.c_str()) != 0) return false;
+    const std::lock_guard<std::mutex> g(codeMutex_);
+    received_ = kinds(sdp);
+    return true;
 }
 
 void PeerLink::gathered() {
@@ -143,7 +143,7 @@ void PeerLink::gathered() {
     } else {
         text = kReply + encode(seal(key_, 2, reinterpret_cast<const uint8_t*>(s.data()), s.size()));
     }
-    { const std::lock_guard<std::mutex> g(codeMutex_); code_ = text; }
+    { const std::lock_guard<std::mutex> g(codeMutex_); code_ = text; offered_ = kinds(s); }
     auto expected = State::Preparing;
     state_.compare_exchange_strong(expected, State::WaitingForPeer);
 }
@@ -197,6 +197,15 @@ void PeerLink::close() {
     state_ = State::Idle;
     const std::lock_guard<std::mutex> g(codeMutex_);
     code_.clear();
+    offered_.clear();
+    received_.clear();
+}
+
+std::string PeerLink::progress() const {
+    const std::lock_guard<std::mutex> g(codeMutex_);
+    if (code_.empty()) return {};
+    return "we offer " + offered_ + (received_.empty() ? std::string(", their code not used yet") : ", they offer " + received_)
+         + (pathOpen_ ? ", path open" : ", no path");
 }
 
 } // namespace sameroom

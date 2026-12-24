@@ -58,16 +58,18 @@ public:
         back_.onClick = [this] { message_ = {}; p_.choose(Processor::Choice::None); refresh(); };
         buttonA_.onClick = [this] {
             if (p_.choice() == Processor::Choice::Singer) acceptInvite();
-            else if (mode_ == Mode::Swapping) copy("Invite copied. Send it to your singer.");
+            else if (mode_ == Mode::Meeting) copy("Code copied. Send it to your singer, or just read it out.", p_.meeting().code());
+            else if (mode_ == Mode::Swapping) copy("Invite copied. Send it to your singer.", p_.link().code());
+            else if (hasService()) { message_ = {}; whenRelayReady([this] { p_.meeting().host(p_.link().servers); }); }
             else { message_ = {}; whenRelayReady([this] { p_.link().createInvite(); }); }
         };
         buttonB_.onClick = [this] {
-            if (p_.choice() == Processor::Choice::Singer) copy("Reply copied. Send it back to your producer.");
+            if (p_.choice() == Processor::Choice::Singer) copy("Reply copied. Send it back to your producer.", p_.link().code());
             else acceptReply();
         };
         boxA_.onReturnKey = [this] { if (!boxA_.isReadOnly()) acceptInvite(); };
         boxB_.onReturnKey = [this] { if (!boxB_.isReadOnly()) acceptReply(); };
-        clear_.onClick = [this] { message_ = {}; p_.link().disconnect(); refresh(); };
+        clear_.onClick = [this] { message_ = {}; p_.meeting().cancel(); p_.link().disconnect(); refresh(); };
         measure_.onClick = [this] { measured_ = false; measuring_ = p_.calibrate(); refresh(); };
         takes_.onClick = [] { Processor::takeFolder().createDirectory(); Processor::takeFolder().revealToUser(); };
 
@@ -162,18 +164,21 @@ public:
         click_.setBounds(16, 464, 300, 28);
         measure_.setBounds(20, 464, 235, 34);
         relayPage_.setBounds(getLocalBounds());
-        takes_.setBounds(20, 512, 153, 34);
+        const int w = hasService() ? 235 : 153;
+        takes_.setBounds(20, 512, w, 34);
         relay_.setBounds(183, 512, 154, 34);
-        back_.setBounds(347, 512, 153, 34);
+        back_.setBounds(500 - w, 512, w, 34);
     }
 
 private:
+    bool hasService() const { return p_.meeting().service.isNotEmpty(); }
+
     void describe(String& head, String& sub, Colour& c) const {
         const bool prod = p_.choice() == Processor::Choice::Producer;
         if (stats_.rateMismatch) {
             head = "Sample rates differ"; c = kRec;
             sub = "Both Logic projects must use the same sample rate. Change one of them.";
-        } else if (!running_) {
+        } else if (!running_ && mode_ != Mode::Swapping && mode_ != Mode::Meeting) {   // while connecting, that matters more
             head = "No audio reaching SameRoom"; c = kWarn;
             sub = prod ? "Check that the blue power button above is on and that a send feeds this aux, then press play once."
                        : "Check that the blue power button above is on, and that input monitoring (I) is on for this track.";
@@ -194,14 +199,22 @@ private:
             const auto link = p_.link().state();
             if (link == State::Connected && stats_.versionMismatch) { head = "Different versions"; c = kRec; sub = "You both need the same SameRoom. Install the newest one on both computers and restart Logic."; }
             else if (link == State::Connected) { head = "Reconnecting"; c = kWarn; sub = "Nothing is arriving from the other side. If their computer slept or lost Wi-Fi, this recovers by itself."; }
+            else if (mode_ == Mode::Meeting) {
+                using M = ::Meeting::State;
+                const auto m = p_.meeting().state();
+                if (m == M::Opening) sub = "Getting a code for you.";
+                else if (m == M::Waiting) sub = "Send the code to your singer. This connects by itself when they type it in.";
+                else if (Time::getMillisecondCounter() - joinedAt_ < 20000) { head = "Connecting"; sub = "The two computers are finding each other."; }
+                else { head = "Not getting through"; c = kWarn; sub = "A VPN or firewall may be in the way. Press x on both computers and try a new code."; }
+            }
             else if (mode_ == Mode::Swapping && codeShown_ && !p_.link().foundPublicAddress()) {
                 head = "This network is blocking us"; c = kWarn;
                 sub = "SameRoom can't find this computer's public address. Turn off any VPN or firewall, press x and swap new codes.";
             } else if (mode_ == Mode::Swapping && prod && replied_ && Time::getMillisecondCounter() - repliedAt_ > 15000) {
                 head = "Not getting through"; c = kWarn;
-                sub = "Press x on both computers and swap new codes. If that fails, one of you can set up the Relay below.";
+                sub = String("Press x on both computers and swap new codes.") + (hasService() ? "" : " If that fails, one of you can set up the Relay below.");
             }
-            else if (mode_ == Mode::Swapping && !prod) sub = "Send your reply back. If your producer used it and nothing happens, both press x and swap new codes.";
+            else if (mode_ == Mode::Swapping && !prod) sub = "Your producer still has to paste this reply and press Connect now. If they have, both press x and try new codes.";
             else if (mode_ == Mode::Swapping) sub = replied_ ? "Trying to reach your singer." : "Send the invite, then paste the reply you get back.";
             else sub = "Use the box above to start.";
         } else if (stats_.pass == Pass::Take) {
@@ -234,14 +247,53 @@ private:
         if (p_.relay().state() == Relay::State::Failed && message_.isEmpty()) message_ = "The relay isn't answering, so this will only try a direct connection.";
     }
 
+    static String explain(::Meeting::Problem problem, bool prod) {
+        using P = ::Meeting::Problem;
+        switch (problem) {
+            case P::NoSuchCode: return prod ? "That code has expired. Create a new one."
+                                            : "There's no session with that code. Check it, or ask your producer for a new one.";
+            case P::WrongCode:  return prod ? "Someone typed a wrong code, so it was cancelled to be safe. Create a new one."
+                                            : "That code wasn't right, and a code allows only one try. Ask your producer for a new one.";
+            case P::UsedCode:   return "That code was already used. Ask your producer for a new one.";
+            case P::NoAnswer:   return prod ? "Your singer's computer stopped answering. Create a new code."
+                                            : "Your producer's computer isn't answering. Ask them for a new code.";
+            case P::Busy:       return "Too many tries in a row. Wait a minute, then try again.";
+            case P::LinkFailed: return "This computer couldn't open a connection. Check the internet and try again.";
+            case P::NoService:  return "Can't reach the code service. Check the internet connection and try again.";
+            case P::None:       break;
+        }
+        return {};
+    }
+    void followMeeting(bool prod) {
+        auto& m = p_.meeting();
+        const auto link = p_.link().state();
+        if (m.state() == ::Meeting::State::Failed) {
+            const auto problem = m.problem();
+            m.cancel();
+            p_.note("short code failed: " + explain(problem, prod));
+            message_ = explain(problem, prod);
+            if (prod && problem == ::Meeting::Problem::NoService) {   // the long codes need no service
+                message_ = "The code service isn't answering, so here's a long invite to copy instead.";
+                p_.link().createInvite();
+            }
+        } else if (m.state() == ::Meeting::State::Linking && (link == State::Connected || link == State::Failed || link == State::EndedByPeer)) {
+            m.cancel();   // its work is done
+        }
+    }
+
     void acceptInvite() {
         message_ = {};
+        if (const auto code = sameroom::ShortCode::tidy(boxA_.getText().toStdString()); hasService() && !code.empty()) {
+            whenRelayReady([this, code] { p_.meeting().join(code, p_.link().servers); });
+            return;
+        }
         whenRelayReady([this] { useInvite(); });
     }
     void useInvite() {
         using Accepted = sameroom::PeerLink::Accepted;
         const auto r = p_.link().acceptInvite(boxA_.getText().toStdString());
-        if (r == Accepted::NotACode) message_ = "That isn't a complete invite. It starts with SR-INVITE.";
+        if (r == Accepted::NotACode) message_ = hasService() ? "That isn't a complete code. It looks like K7QM-4XPT."
+                                                               : "That isn't a complete invite. It starts with SR-INVITE.";
         if (r == Accepted::UsedBefore) message_ = "That invite was already used. Ask your producer to press x and create a new one.";
     }
     void acceptReply() {
@@ -250,8 +302,8 @@ private:
         else message_ = "That isn't the reply to this invite. It starts with SR-REPLY.";
         refresh();
     }
-    void copy(const String& done) {
-        SystemClipboard::copyTextToClipboard(p_.link().code());
+    void copy(const String& done, const String& text) {
+        SystemClipboard::copyTextToClipboard(text);
         message_ = done;
         refresh();
     }
@@ -260,8 +312,10 @@ private:
 
     // Fills in the connection rows whenever the link moves to another stage.
     void showConnection(bool prod) {
+        followMeeting(prod);
         const auto link = p_.link().state();
         const auto mode = p_.choice() == Processor::Choice::None ? Mode::Hidden
+            : p_.meeting().active() ? Mode::Meeting
             : link == State::Connected ? Mode::Connected
             : link == State::Preparing || link == State::WaitingForPeer ? Mode::Swapping : Mode::Idle;
         if (mode != mode_ || prod != wasProducer_) {
@@ -274,15 +328,18 @@ private:
             if (mode == Mode::Idle && before == Mode::Connected && link == State::EndedByPeer) message_ = "The other side ended the connection.";
             if (link == State::Failed) message_ = before == Mode::Connected
                 ? "The connection was lost. Swap new codes to reconnect."
-                : "Your networks refused a direct connection. Setting up the Relay on one computer fixes this.";
+                : hasService() ? "The two computers couldn't reach each other. Turn off any VPN and try a new code."
+                               : "Your networks refused a direct connection. Setting up the Relay on one computer fixes this.";
 
-            const bool singerSwapping = mode == Mode::Swapping && !prod;
-            if (!singerSwapping) boxA_.setText(mode == Mode::Connected ? "Connected" : "", false);
+            const bool singerBusy = !prod && (mode == Mode::Swapping || mode == Mode::Meeting);
+            if (!singerBusy) boxA_.setText(mode == Mode::Connected ? "Connected" : "", false);
             boxB_.setText({}, false);
             const auto colour = mode == Mode::Connected ? kGood : mode == Mode::Swapping ? kDim : kText;
+            if (mode == Mode::Meeting && !prod) boxA_.setText(p_.meeting().code(), false);
             boxA_.applyColourToAllText(colour, true);
             boxB_.applyColourToAllText(prod ? kText : kDim, true);
-            boxA_.setTextToShowWhenEmpty(prod ? "Your invite will appear here" : "Paste the invite here", kDim);
+            boxA_.setTextToShowWhenEmpty(hasService() ? (prod ? "Your code will appear here" : "Type the code here, like K7QM-4XPT")
+                                                 : prod ? "Your invite will appear here" : "Paste the invite here", kDim);
             boxB_.setTextToShowWhenEmpty(prod ? "Paste the reply here" : "Making your reply...", kDim);
             boxA_.setCaretPosition(0);
         }
@@ -293,6 +350,14 @@ private:
             box.setCaretPosition(0);
         }
 
+        const auto meeting = p_.meeting().state();
+        const bool joined = mode == Mode::Meeting && (meeting == ::Meeting::State::Joining || meeting == ::Meeting::State::Linking);
+        if (joined && joinedAt_ == 0) { joinedAt_ = Time::getMillisecondCounter(); message_ = {}; }
+        if (!joined) joinedAt_ = 0;
+        if (mode == Mode::Meeting && prod && boxA_.isEmpty() && p_.meeting().code().isNotEmpty()) {
+            boxA_.setText(p_.meeting().code(), false);
+            boxA_.applyColourToAllText(kText, true);
+        }
         if (mode == Mode::Connected) {
             const String text = p_.link().relayed() ? "Connected through the relay" : "Connected";
             if (boxA_.getText() != text) { boxA_.setText(text, false); boxA_.applyColourToAllText(kGood, true); }
@@ -301,18 +366,19 @@ private:
         const bool swapping = mode == Mode::Swapping, idle = mode == Mode::Idle;
         boxA_.setVisible(mode != Mode::Hidden);
         boxB_.setVisible(swapping);
-        buttonA_.setVisible(idle || (swapping && prod));
+        buttonA_.setVisible(idle || mode == Mode::Meeting || (swapping && prod));
         buttonB_.setVisible(swapping);
-        clear_.setVisible(swapping || mode == Mode::Connected);
+        clear_.setVisible(swapping || mode == Mode::Meeting || mode == Mode::Connected);
         clear_.setEnabled(stats_.pass == Pass::Stopped || !stats_.linked);   // one stray click must not end a take
         for (auto* box : {&boxA_, &boxB_}) {
             const bool editable = box == &boxA_ ? idle && !prod : swapping && prod && !replied_;
             box->setReadOnly(!editable);
             box->setCaretVisible(editable);
         }
-        buttonA_.setButtonText(!prod ? "Connect now" : swapping ? "Copy invite" : "Create invite");
+        buttonA_.setButtonText(joined ? "Connecting..." : mode == Mode::Meeting ? "Copy code" : !prod ? "Connect now"
+                               : swapping ? "Copy invite" : hasService() ? "Create code" : "Create invite");
         buttonB_.setButtonText(!prod ? "Copy reply" : replied_ ? "Connecting..." : "Connect now");
-        buttonA_.setEnabled(!next_ && (prod ? !swapping || codeShown_ : boxA_.getText().isNotEmpty()));
+        buttonA_.setEnabled(mode == Mode::Meeting ? !joined && p_.meeting().code().isNotEmpty() : !next_ && (prod ? !swapping || codeShown_ : boxA_.getText().isNotEmpty()));
         if (next_) buttonA_.setButtonText("One moment...");
         buttonB_.setEnabled(prod ? !replied_ && codeShown_ && boxB_.getText().isNotEmpty() : codeShown_);
     }
@@ -335,7 +401,7 @@ private:
         producer_.setVisible(none); singer_.setVisible(none);
         trim_.setVisible(prod); trimLabel_.setVisible(prod); click_.setVisible(prod);
         voice_.setVisible(sing); voiceLabel_.setVisible(sing); measure_.setVisible(sing);
-        takes_.setVisible(!none); relay_.setVisible(!none); back_.setVisible(!none);
+        takes_.setVisible(!none); relay_.setVisible(!none && !hasService()); back_.setVisible(!none);
         measure_.setButtonText(stats_.calibrating ? "Measuring..." : "Measure my interface delay");
         measure_.setEnabled(!stats_.calibrating && stats_.pass == Pass::Stopped);
         String n;
@@ -344,8 +410,11 @@ private:
         else if (mode_ == Mode::Connected) n = prod ? "Your singer hears what reaches this plugin. Their vocal comes out of it."
             : stats_.loopbackMs > 0 ? "Your producer runs the session. Just sing."
                                     : "Measure your interface delay once before recording, so your vocal lands exactly in time.";
+        else if (mode_ == Mode::Meeting) n = !prod || joinedAt_ ? "Connecting. This takes a few seconds."
+            : "Your singer types this code into their SameRoom. It works once, for an hour.";
         else if (mode_ == Mode::Swapping) n = prod ? "Copy the invite to your singer, then paste the reply they send back."
                                                    : "Nearly there. Copy this reply and send it to your producer.";
+        else if (hasService()) n = prod ? "Create a code and give it to your singer." : "Type the code your producer gave you.";
         else n = prod ? "Create an invite and send it to your singer in any chat app." : "Paste the invite your producer sent you.";
         note_.setText(n, dontSendNotification);
         resized();
@@ -368,10 +437,10 @@ private:
     Slider trim_, voice_;
     ToggleButton click_;
     String message_;
-    enum class Mode { Hidden, Idle, Swapping, Connected };
+    enum class Mode { Hidden, Idle, Meeting, Swapping, Connected };
     Mode mode_ = Mode::Hidden;
     bool wasProducer_ = false, replied_ = false, codeShown_ = false;
-    uint32 repliedAt_ = 0;
+    uint32 repliedAt_ = 0, joinedAt_ = 0;
     bool running_ = false, measuring_ = false, measured_ = false;
 };
 } // namespace

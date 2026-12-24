@@ -18,7 +18,7 @@ FetchContent_Declare(libjuice GIT_REPOSITORY https://github.com/paullouisageneau
 FetchContent_Declare(monocypher GIT_REPOSITORY https://github.com/LoupVaillant/Monocypher GIT_TAG 4.0.2 GIT_SHALLOW ON)
 FetchContent_MakeAvailable(JUCE libjuice monocypher)
 
-add_library(sameroom_core STATIC core/Engine.cpp net/PeerLink.cpp ${monocypher_SOURCE_DIR}/src/monocypher.c)
+add_library(sameroom_core STATIC core/Engine.cpp net/PeerLink.cpp net/ShortCode.cpp ${monocypher_SOURCE_DIR}/src/monocypher.c)
 target_include_directories(sameroom_core PUBLIC core net PRIVATE ${monocypher_SOURCE_DIR}/src)
 target_link_libraries(sameroom_core PUBLIC LibJuice::LibJuiceStatic)
 set_target_properties(sameroom_core juice-static PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -28,6 +28,7 @@ set(FORMATS Standalone)
 if(APPLE)
     set(FORMATS AU Standalone)
 endif()
+set(SAMEROOM_SERVICE "" CACHE STRING "Address of the short code service")
 juce_add_plugin(SameRoom
     COMPANY_NAME "SameRoom"
     BUNDLE_ID com.sameroom.plugin
@@ -40,7 +41,7 @@ juce_add_plugin(SameRoom
     MICROPHONE_PERMISSION_TEXT "SameRoom sends your voice to the producer."
     COPY_PLUGIN_AFTER_BUILD ${SAMEROOM_INSTALL})
 target_sources(SameRoom PRIVATE plugin/Processor.cpp plugin/Editor.cpp)
-target_compile_definitions(SameRoom PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
+target_compile_definitions(SameRoom PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0 SAMEROOM_SERVICE="${SAMEROOM_SERVICE}")
 target_link_libraries(SameRoom
     PRIVATE sameroom_core juce::juce_audio_utils
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags)
@@ -54,3 +55,11 @@ target_sources(endtoend PRIVATE tests/endtoend.cpp plugin/Processor.cpp plugin/E
 target_compile_definitions(endtoend PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Name="SameRoom")
 target_link_libraries(endtoend PRIVATE sameroom_core juce::juce_audio_utils juce::juce_recommended_config_flags)
 add_test(NAME endtoend COMMAND endtoend)
+juce_add_console_app(shortcode PRODUCT_NAME "shortcode")
+target_sources(shortcode PRIVATE tests/shortcode.cpp plugin/Processor.cpp plugin/Editor.cpp)
+target_compile_definitions(shortcode PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1 JucePlugin_Name="SameRoom")
+target_link_libraries(shortcode PRIVATE sameroom_core juce::juce_audio_utils juce::juce_recommended_config_flags)
+juce_add_console_app(relaycheck PRODUCT_NAME "relaycheck")
+target_sources(relaycheck PRIVATE tests/relaycheck.cpp)
+target_compile_definitions(relaycheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(relaycheck PRIVATE sameroom_core juce::juce_data_structures juce::juce_recommended_config_flags)

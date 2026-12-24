@@ -12,7 +12,7 @@ struct juice_agent;
 namespace sameroom {
 
 // A direct, encrypted UDP connection between two computers. The two people swap
-// one code each over any messenger, so no server of ours is involved.
+// one code each over any messenger, or Meeting swaps them through a short code.
 class PeerLink {
 public:
     enum class State { Idle, Preparing, WaitingForPeer, Connected, Failed, EndedByPeer };
@@ -44,6 +44,8 @@ public:
     bool relayed() const;   // audio is going through the relay, not directly
     // False when the network hid our public address, so only the same building can reach us.
     bool foundPublicAddress() const { return publicAddress_; }
+    // For the log: which kinds of address each side offered, and how far it got. No addresses.
+    std::string progress() const;
 
 private:
     bool open();
@@ -59,7 +61,7 @@ private:
     // reply, so Connected also needs a genuine packet from them.
     std::atomic<bool> pathOpen_{false};
     mutable std::mutex codeMutex_;
-    std::string code_;
+    std::string code_, offered_, received_;   // the last two are kinds of address, for progress()
     std::vector<std::array<uint8_t, 32>> used_;
     std::atomic<bool> publicAddress_{false};
 };

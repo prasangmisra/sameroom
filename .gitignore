@@ -6,3 +6,5 @@ build/
 node_modules/
 *.zip
 *.tar.gz
+test_projects/
+service/wrangler.jsonc

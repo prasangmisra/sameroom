@@ -1,4 +1,5 @@
 #pragma once
+#include "Meeting.h"
 #include "Relay.h"
 #include <Engine.h>
 #include <PeerLink.h>
@@ -16,6 +17,7 @@ public:
     Choice choice() const { return choice_; }
     sameroom::PeerLink& link() { return link_; }
     Relay& relay() { return relay_; }
+    Meeting& meeting() { return meeting_; }
     sameroom::Stats stats() const;
     bool calibrate();          // false when the DAW isn't running audio through the plugin
     bool audioRunning() const;
@@ -27,6 +29,7 @@ public:
     float monitor() const { return monitor_; }
     void setTestClick(bool);
     static juce::File takeFolder();
+    void note(const juce::String&) const;   // adds a line to the log
 
     void prepareToPlay(double, int) override;
     void releaseResources() override {}
@@ -67,4 +70,5 @@ private:
     juce::AudioBuffer<float> scratch_;
     Relay relay_;
     sameroom::PeerLink link_;
+    Meeting meeting_{link_};
 };

@@ -6,9 +6,13 @@
  #include <sys/stat.h>
 #endif
 
-// Cloudflare's relay, for networks that refuse a direct connection. Its two keys
-// stay on this computer. Each link gets a temporary password made from them, and
-// only one of the two people needs to set this up.
+#ifndef SAMEROOM_SERVICE
+ #define SAMEROOM_SERVICE ""
+#endif
+
+// Cloudflare's relay, for networks that refuse a direct connection. The service in
+// service/ hands out a temporary password. Without a service, people can enter
+// two keys of their own, which stay on this computer. One side having it is enough.
 class Relay {
 public:
     enum class State { Off, Checking, Ready, Failed };
@@ -46,39 +50,33 @@ public:
         file_.appendText(t.toXmlString());
         refresh();
     }
+    bool available() const { return configured() || service.isNotEmpty(); }
     bool configured() const { return id_.isNotEmpty() && token_.isNotEmpty(); }
     const juce::String& id() const { return id_; }
     State state() const { return state_; }
 
     // Gets a temporary password, unless the last one is still fresh.
     void refresh() {
-        if (!configured() || state_ == State::Checking) return;
+        if (!available() || state_ == State::Checking) return;
         if (state_ == State::Ready && juce::Time::currentTimeMillis() - madeAt_ < 12 * 3600 * 1000) return;
         if (worker_.joinable()) worker_.join();
         state_ = State::Checking;
         madeAt_ = juce::Time::currentTimeMillis();
-        worker_ = std::thread([this, url = api + "/v1/turn/keys/" + juce::URL::addEscapeChars(id_, false) + "/credentials/generate-ice-servers", token = token_] {
+        const auto url = configured() ? api + "/v1/turn/keys/" + juce::URL::addEscapeChars(id_, false) + "/credentials/generate-ice-servers"
+                                      : service + "/relay";
+        worker_ = std::thread([this, url, token = token_] {
             state_ = fetch(url, token) ? State::Ready : State::Failed;
         });
     }
     void applyTo(sameroom::PeerLink::Servers& s) const {
-        const bool on = configured() && state_ == State::Ready;
+        const bool on = available() && state_ == State::Ready;
         s.relay = on ? host_ : std::string();
         s.relayPort = port_; s.relayUser = user_; s.relayPassword = password_;
     }
 
-    juce::String api = "https://rtc.live.cloudflare.com";
-
-private:
-    bool fetch(const juce::String& address, const juce::String& token) {
-        int status = 0;
-        const auto options = juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
-            .withExtraHeaders("Authorization: Bearer " + token + "\r\nContent-Type: application/json")
-            .withConnectionTimeoutMs(6000).withStatusCode(&status);
-        const auto in = juce::URL(address).withPOSTData(juce::String("{\"ttl\": 172800}")).createInputStream(options);
-        if (!in) return false;
-        const auto reply = juce::JSON::parse(in->readEntireStreamAsString());
-        if (status < 200 || status > 299) return false;
+    // Picks the UDP relay out of Cloudflare's answer.
+    static bool read(const juce::String& answer, sameroom::PeerLink::Servers& out) {
+        const auto reply = juce::JSON::parse(answer);
         if (const auto* servers = reply["iceServers"].getArray())
             for (const auto& s : *servers) {
                 const auto user = s["username"].toString(), password = s["credential"].toString();
@@ -88,14 +86,32 @@ private:
                     const auto text = u.toString();   // turn:host:port?transport=udp
                     if (!text.startsWith("turn:") || text.contains("transport=tcp")) continue;
                     const auto hostPort = text.fromFirstOccurrenceOf("turn:", false, false).upToFirstOccurrenceOf("?", false, false);
-                    host_ = hostPort.upToFirstOccurrenceOf(":", false, false).toStdString();
-                    port_ = (uint16_t) (hostPort.containsChar(':') ? hostPort.fromLastOccurrenceOf(":", false, false).getIntValue() : 3478);
-                    user_ = user.toStdString();
-                    password_ = password.toStdString();
+                    out.relay = hostPort.upToFirstOccurrenceOf(":", false, false).toStdString();
+                    out.relayPort = (uint16_t) (hostPort.containsChar(':') ? hostPort.fromLastOccurrenceOf(":", false, false).getIntValue() : 3478);
+                    out.relayUser = user.toStdString();
+                    out.relayPassword = password.toStdString();
                     return true;
                 }
             }
         return false;
+    }
+
+    juce::String service = SAMEROOM_SERVICE;
+    juce::String api = "https://rtc.live.cloudflare.com";
+
+private:
+    bool fetch(const juce::String& address, const juce::String& token) {
+        int status = 0;
+        const auto options = juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
+            .withExtraHeaders((token.isEmpty() ? juce::String() : "Authorization: Bearer " + token + "\r\n") + "Content-Type: application/json")
+            .withConnectionTimeoutMs(6000).withStatusCode(&status);
+        const auto in = juce::URL(address).withPOSTData(juce::String("{\"ttl\": 172800}")).createInputStream(options);
+        if (!in) return false;
+        const auto text = in->readEntireStreamAsString();
+        sameroom::PeerLink::Servers found;
+        if (status < 200 || status > 299 || !read(text, found)) return false;
+        host_ = found.relay; port_ = found.relayPort; user_ = found.relayUser; password_ = found.relayPassword;
+        return true;
     }
     juce::File file_;
     juce::String id_, token_;

@@ -16,6 +16,7 @@ Processor::Processor()
 }
 
 Processor::~Processor() {
+    meeting_.cancel();
     stopThread(2000);
     link_.close();
 }
@@ -44,6 +45,7 @@ void Processor::rebuild() {
 
 void Processor::choose(Choice c) {
     if (c == choice_) return;
+    meeting_.cancel();
     link_.close();
     choice_ = c;
     rebuild();
@@ -131,10 +133,12 @@ void Processor::keepLog(const sameroom::Stats& s) {
     if (now - lastLogTime_ < 250) return;
     static const char* const links[] = {"idle", "preparing", "waiting", "connected", "failed", "ended by peer"};
     static const char* const passes[] = {"stopped", "learning", "take"};
+    static const char* const relays[] = {"", ", relay checking", ", relay ready", ", relay NOT answering"};
+    static const char* const meetings[] = {"", ", code opening", ", code waiting for singer", ", code joining", ", code used", ", code failed"};
     const bool audio = audioRunning();
     juce::String state;
     state << (choice_ == Choice::Producer ? "producer" : "singer") << ", link " << links[(int) link_.state()]
-          << (link_.relayed() ? " through relay" : "") << (s.linked ? "" : " (silent)") << (link_.code().empty() || link_.foundPublicAddress() ? "" : ", no public address") << ", audio " << (audio ? "running" : "NOT running")
+          << (link_.relayed() ? " through relay" : "") << (s.linked ? "" : " (silent)") << (link_.code().empty() || link_.foundPublicAddress() ? "" : ", no public address") << (link_.progress().empty() ? juce::String() : " [" + juce::String(link_.progress()) + "]") << relays[(int) relay_.state()] << meetings[(int) meeting_.state()] << ", audio " << (audio ? "running" : "NOT running")
           << ", logic " << (hostPlaying_ ? "playing" : "stopped") << ", " << passes[(int) s.pass]
           << (s.pastLoadedTrack ? ", past loaded track" : "") << (s.lateSamples > 0 ? ", vocal late" : "")
           << (s.rateMismatch ? ", sample rates differ" : "") << (s.versionMismatch ? ", versions differ" : "")
@@ -143,11 +147,14 @@ void Processor::keepLog(const sameroom::Stats& s) {
     if (state == lastLogged_ && (s.pass == sameroom::Pass::Stopped || now - lastLogTime_ < 10000)) return;
     lastLogged_ = state;
     lastLogTime_ = now;
+    note(state + ", round trip " + juce::String(s.rttMs, 0) + " ms, early by " + juce::String(s.marginMs, 0)
+                    + " ms, missed " + juce::String((int) s.lateSamples) + " samples, loaded " + juce::String(s.loadedSeconds, 0) + " s");
+}
+
+void Processor::note(const juce::String& line) const {
     const auto file = takeFolder().getChildFile("SameRoom log.txt");
     if (file.getSize() > 2000000) file.moveFileTo(takeFolder().getChildFile("SameRoom log (older).txt"));
-    file.appendText(juce::Time::getCurrentTime().toString(true, true, true, true) + "  " + state
-                    + ", round trip " + juce::String(s.rttMs, 0) + " ms, early by " + juce::String(s.marginMs, 0)
-                    + " ms, missed " + juce::String((int) s.lateSamples) + " samples, loaded " + juce::String(s.loadedSeconds, 0) + " s\n");
+    file.appendText(juce::Time::getCurrentTime().toString(true, true, true, true) + "  " + line + "\n");
 }
 
 sameroom::Stats Processor::stats() const {
