@@ -3,18 +3,15 @@
 An Audio Unit for Logic Pro. A producer in one city runs the session, a singer in another just sings, and the vocal records straight onto the producer's track, in time and at full quality.
 
 ## Download
-**[Download SameRoom for Mac](https://github.com/prasangmisra/sameroom/releases/latest/download/SameRoom-mac.zip)** (Apple silicon and Intel, macOS 11 or later)
+**[Download the SameRoom installer for Mac](https://github.com/prasangmisra/sameroom/releases/latest/download/SameRoom-mac.pkg)** (Apple silicon and Intel, macOS 11 or later)
 
-This repository is private, so the link only works when you are signed in to a GitHub account that has access to it. Anyone else needs to be sent the zip.
+1. Save your work and quit Logic Pro.
+2. Double-click `SameRoom-mac.pkg`. SameRoom isn't notarized by Apple, so macOS will block it the first time. Open **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
+3. Click through the installer, then open Logic Pro.
 
-1. Unzip it and move `SameRoom.component` to `~/Library/Audio/Plug-Ins/Components`. In Finder, choose Go > Go to Folder and paste that path.
-2. SameRoom isn't notarized by Apple, so macOS may block a downloaded copy. If it does, run this in Terminal:
-   ```bash
-   xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/SameRoom.component
-   ```
-3. Quit and reopen Logic Pro.
+It installs for your user account, in `~/Library/Audio/Plug-Ins/Components`, and replaces any older version there. Both people need the same version.
 
-Both people need the same version.
+To install by hand instead, get `SameRoom-mac.zip` from the [latest release](https://github.com/prasangmisra/sameroom/releases/latest), unzip it into that folder, and run `xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/SameRoom.component` in Terminal if macOS blocks it.
 
 ## How it hides the delay
 The producer's mix is stored on the singer's computer the first time each section plays. On the next pass the singer's copy starts slightly *ahead* of the producer's Logic, by enough to cover the internet delay both ways. The vocal therefore reaches Logic at the moment its playhead gets to that spot. Normal recording, punch-in and cycle recording work because, to Logic, the vocal is simply arriving live.
