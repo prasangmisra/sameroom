@@ -18,7 +18,8 @@ public:
     TakeFile& operator=(const TakeFile&) = delete;
 
     void write(int64_t offset, const int32_t* s, int n) {
-        if (!f_ || offset < 0) return;
+        if (offset < 0) { s -= offset; n += (int) offset; offset = 0; }   // before the file begins
+        if (!f_ || n <= 0) return;
         std::vector<uint8_t> b((size_t) n * 3);
         for (int i = 0; i < n; ++i)
             for (int k = 0; k < 3; ++k) b[(size_t) (i * 3 + k)] = (uint8_t) (s[i] >> (8 * k));

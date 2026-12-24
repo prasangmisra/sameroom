@@ -148,7 +148,7 @@ void Processor::keepLog(const sameroom::Stats& s) {
     lastLogged_ = state;
     lastLogTime_ = now;
     note(state + ", round trip " + juce::String(s.rttMs, 0) + " ms, early by " + juce::String(s.marginMs, 0)
-                    + " ms, missed " + juce::String((int) s.lateSamples) + " samples, gaps " + juce::String((int) s.gapSamples) + " samples, jitter " + juce::String(s.jitterMs, 0) + " ms, interface " + juce::String(s.loopbackMs, 1) + " ms, resent " + juce::String((int) s.resent) + ", loaded " + juce::String(s.loadedSeconds, 0) + " s");
+                    + " ms, missed " + juce::String((int) s.lateSamples) + " samples, gaps " + juce::String((int) s.gapSamples) + " samples, jitter " + juce::String(s.jitterMs, 0) + " ms, interface " + juce::String(s.loopbackMs, 1) + " ms, last vocal " + juce::String(s.keptSeconds, 0) + (s.replaying ? " s (playing back), resent " : " s, resent ") + juce::String((int) s.resent) + ", loaded " + juce::String(s.loadedSeconds, 0) + " s");
 }
 
 void Processor::note(const juce::String& line) const {
@@ -176,6 +176,7 @@ bool Processor::calibrate() {
 }
 void Processor::setTrim(int s) { trim_ = s; const juce::ScopedLock g(engineLock_); if (engine_) engine_->setTrim(s); }
 void Processor::setMonitor(float v) { monitor_ = v; const juce::ScopedLock g(engineLock_); if (engine_) engine_->setMonitor(v); }
+void Processor::setReplay(bool on) { const juce::ScopedLock g(engineLock_); if (engine_) engine_->setReplay(on); }
 void Processor::setTestClick(bool on) { const juce::ScopedLock g(engineLock_); if (engine_) engine_->setTestClick(on); }
 
 void Processor::getStateInformation(juce::MemoryBlock& out) {

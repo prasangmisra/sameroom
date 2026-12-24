@@ -229,10 +229,39 @@ static void bounce() {
     CHECK(took > 0, "60 s of music loaded in %.0f s", took);
 }
 
+// The singer sings once, on the very first pass. Played back by song position, it must record in time.
+static void firstPass(const char* name, double ow, double jit, double loss, unsigned seed) {
+    std::printf("One pass, then play back the vocal: %s\n", name);
+    World w(ow, jit, loss, 256, 128, 700, 40, seed);
+    constexpr int R = World::R;
+    w.run(3); w.pos = 4 * R; w.playing = true; w.run(20);
+    CHECK(w.a->stats().pass == Pass::Learning, "sung on a loading pass, heard %.0f ms late", w.a->stats().delayMs);
+    w.playing = false; w.run(4);
+    w.sing = false; w.pos = 4 * R; w.playing = true; w.run(6); w.playing = false; w.run(4);
+    CHECK(w.a->stats().keptComplete && w.a->stats().keptSeconds > 18, "%.1f s kept whole, a silent pass afterwards doesn't replace it", w.a->stats().keptSeconds);
+    const auto kept = (int64_t) std::llround((double) w.a->stats().keptSeconds * R);
+    w.a->setReplay(true); w.run(0.2);
+    w.recorded.clear(); w.pos = 2 * R; w.playing = true; w.rec = true; w.run(23); w.playing = false; w.rec = false; w.run(1);
+    // Everything that was sung, and nothing after it: the singer runs behind on this pass, so
+    // what they had not reached when the song stopped is missing.
+    int64_t end = 24 * R;
+    while (end > 4 * R && w.recorded[end - 1].back() == 0) --end;
+    auto [good, bad] = w.score(4 * R + 512 + 480, end);
+    CHECK(bad == 0 && good == end - 4 * R - 512 - 480 && std::abs(end - 4 * R - kept) <= 512,
+          "recorded from an earlier start: %lld samples in exact position, %lld wrong, ends %.2f s before the song stopped", (long long) good, (long long) bad, 20 - (double) (end - 4 * R) / R);
+    w.a->setReplay(false); w.sing = true; w.run(1);
+    w.recorded.clear(); w.pos = 6 * R; w.playing = true; w.rec = true; w.run(8);
+    const auto from = 6 * R + (int64_t) (w.a->stats().leadMs * R / 1000) + 2048;
+    auto [g2, b2] = w.score(from, 13 * R);
+    CHECK(w.a->stats().pass == Pass::Take && b2 == 0 && g2 > 3 * R, "back to the live singer, the next pass is an exact Take (%lld wrong)", (long long) b2);
+}
+
 int main() {
     session("Typical Canada-India", 125, 15, 0.005, 128, 128, 700, 40, 1);
     session("Bad Wi-Fi", 160, 60, 0.03, 256, 64, 1500, -80, 2);
     session("Same city", 10, 2, 0, 1024, 32, 300, 10, 3);
+    firstPass("hotspot through a relay", 30, 30, 0.01, 4);
+    firstPass("bad Wi-Fi", 160, 60, 0.03, 5);
     calibration();
     bounce();
     std::printf("\n%s (%d failed)\n", failures ? "FAILED" : "ALL PASSED", failures);

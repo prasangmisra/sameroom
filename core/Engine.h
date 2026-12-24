@@ -44,6 +44,9 @@ struct Stats {
     float marginMs = 0;           // how early vocals arrive during a take
     float loadedSeconds = 0;      // backing track the singer has
     uint32_t gapSamples = 0;      // missing sound outside a take: the song for the singer, the vocal for the producer
+    float keptSeconds = 0;        // producer: length of the last vocal, held by song position
+    bool keptComplete = false;    // nothing known to be missing from it
+    bool replaying = false;       // producer: that vocal is played instead of the live singer
     float delayMs = 0;            // producer: how late the vocal plays when this is not a take
     float jitterMs = 0;           // how unevenly packets arrive
     uint32_t lateSamples = 0;     // vocal samples missing when Logic needed them, this take
@@ -80,6 +83,7 @@ public:
     Stats stats() const;
     void setTrim(int samples) { trim_ = samples; }         // producer: shifts the vocal earlier
     void setTestClick(bool on) { testClick_ = on; }        // producer: a click on each whole second
+    void setReplay(bool on) { replay_ = on; }              // producer: play the last vocal by its timestamps
     void setMonitor(float gain) { monitor_ = gain; }       // singer: own voice in the output
     void setLoopback(int samples) { loopback_ = samples; } // singer: interface round trip
     int loopback() const { return loopback_; }
@@ -117,6 +121,8 @@ private:
     void resetPeer(uint32_t peer);
     void writeTake(uint32_t epoch, int64_t songPos, int64_t offset, const int32_t*, int);
     void closeTake(uint32_t epoch);
+    void keepVocal(uint32_t epoch, int64_t pos, int64_t skip, const int32_t*, int);
+    void chooseVocal();
     void solveCalibration();
 
     const Role role_;
@@ -149,7 +155,8 @@ private:
 
     // shared
     std::atomic<int> trim_{0}, loopback_{0}, peerLoopback_{0}, calState_{0}, peerRate_{0};
-    std::atomic<bool> testClick_{false}, peerSeen_{false}, versionOk_{true}, pastLoaded_{false}, peerPastLoaded_{false};
+    std::atomic<const SongCache*> replayNow_{nullptr};
+    std::atomic<bool> replay_{false}, testClick_{false}, peerSeen_{false}, versionOk_{true}, pastLoaded_{false}, peerPastLoaded_{false};
     std::atomic<float> monitor_{0}, srttMs_{0}, jitterMs_{60};
     std::atomic<uint32_t> epochNow_{0}, late_{0}, gaps_{0};
     std::atomic<int64_t> uNow_{0};
@@ -169,6 +176,11 @@ private:
     double srtt_ = 0, rttvar_ = 0, tokens_ = 0; int64_t lastPump_ = 0;
     float margin_ = 0; uint32_t marginEpoch_ = 0;
     std::map<uint32_t, OpenTake> takes_;
+    // Vocals by song position, so that one sung on a loading pass can still be recorded in time.
+    struct Sung { std::unique_ptr<SongCache> audio; bool looping = false; int64_t loopStart = 0, loopEnd = 0; int64_t frames = 0, loud = 0; };
+    std::map<uint32_t, Sung> sung_;
+    uint32_t kept_ = 0;
+    std::deque<std::pair<int64_t, std::unique_ptr<SongCache>>> retired_;   // the audio thread may still be reading
     std::vector<float> calOut_, calIn_;
     size_t calPos_ = 0;
 

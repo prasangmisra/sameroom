@@ -28,6 +28,7 @@ public:
     void setMonitor(float gain);
     float monitor() const { return monitor_; }
     void setTestClick(bool);
+    void setReplay(bool);      // producer: play the last vocal in time instead of the live singer
     static juce::File takeFolder();
     void note(const juce::String&) const;   // adds a line to the log
 

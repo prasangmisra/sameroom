@@ -23,7 +23,7 @@ public:
 class Editor : public AudioProcessorEditor, private Timer {
 public:
     explicit Editor(Processor& p) : AudioProcessorEditor(p), p_(p), relayPage_(p.relay()) {
-        for (auto* b : {&producer_, &singer_, &buttonA_, &buttonB_, &measure_, &takes_, &back_, &help_, &relay_}) {
+        for (auto* b : {&producer_, &singer_, &buttonA_, &buttonB_, &measure_, &takes_, &back_, &help_, &relay_, &replay_}) {
             addAndMakeVisible(b);
             b->setColour(TextButton::buttonColourId, Colour(0xff3b444d));
             b->setColour(TextButton::textColourOffId, kText);
@@ -91,6 +91,7 @@ public:
         click_.setColour(ToggleButton::textColourId, kDim);
         click_.onClick = [this] { p_.setTestClick(click_.getToggleState()); };
 
+        replay_.onClick = [this] { p_.setReplay(!stats_.replaying); refresh(); };
         relay_.onClick = [this] { relayPage_.show(); };
         addChildComponent(relayPage_);
         addChildComponent(page_);
@@ -162,6 +163,7 @@ public:
         trimLabel_.setBounds(16, 428, 200, 28);  trim_.setBounds(216, 428, 284, 28);
         voiceLabel_.setBounds(16, 428, 200, 28); voice_.setBounds(216, 428, 284, 28);
         click_.setBounds(16, 464, 300, 28);
+        replay_.setBounds(325, 462, 175, 34);
         measure_.setBounds(20, 464, 235, 34);
         relayPage_.setBounds(getLocalBounds());
         const int w = hasService() ? 235 : 153;
@@ -184,6 +186,10 @@ private:
             head = "No audio reaching SameRoom"; c = kWarn;
             sub = prod ? "Check that the blue power button above is on and that a send feeds this aux, then press play once."
                        : "Check that the blue power button above is on, and that input monitoring (I) is on for this track.";
+        } else if (stats_.replaying) {
+            head = "Playing back the last vocal"; c = kGood;
+            sub = stats_.keptComplete ? "It comes out exactly in time. Record it on your vocal track, then press Back to live singer."
+                                      : "The last pieces are still arriving. Wait a moment before you record it.";
         } else if (stats_.calibrating) {
             head = "Measuring"; c = kWarn;
             sub = "Hold one headphone cup against the microphone until this finishes.";
@@ -225,9 +231,9 @@ private:
             else if (prod && stats_.lateSamples > 0) { c = kWarn; sub = "Some audio came too late for Logic. The complete take will be in the takes folder shortly."; }
             else sub = prod ? "The vocal is landing in time. Record and punch as usual." : "Sing with what you hear.";
         } else if (stats_.pass == Pass::Learning) {
-            head = "Loading, don't record yet"; c = kWarn;
-            sub = prod ? "The vocal plays " + String(stats_.delayMs / 1000.0, 1) + " s late on this pass. Stop, go back to the same spot and play again to record it in time."
-                       : "Just listen. When the producer plays this section again it says Take, and your vocal lands in time.";
+            head = "First pass"; c = kWarn;
+            sub = prod ? "You hear the vocal " + String(stats_.delayMs / 1000.0, 1) + " s late, but it's saved in time. Stop, press Play back last vocal and record that."
+                       : "Sing if you like, it's saved in time. When this section plays again, it's a live Take.";
         } else {
             head = "Stopped";
             sub = prod ? "Start playback at least " + String(jlimit(1, 4, (int) std::ceil(stats_.rttMs * 0.004 + jmax(0.3, stats_.jitterMs * 0.004 + 0.1) + 0.2))) + " s before the singer's first line."
@@ -403,7 +409,9 @@ private:
         if (relayPage_.isVisible()) relayPage_.update();
         picture_.update(prod, !none, stats_.linked, running_ ? p_.songLevel() : 0, running_ ? p_.voiceLevel() : 0, roundToInt(stats_.rttMs));
         producer_.setVisible(none); singer_.setVisible(none);
-        trim_.setVisible(prod); trimLabel_.setVisible(prod); click_.setVisible(prod);
+        trim_.setVisible(prod); trimLabel_.setVisible(prod); click_.setVisible(prod); replay_.setVisible(prod);
+        replay_.setButtonText(stats_.replaying ? "Back to live singer" : "Play back last vocal");
+        replay_.setEnabled(stats_.replaying || (stats_.keptSeconds > 0 && stats_.pass == Pass::Stopped));
         voice_.setVisible(sing); voiceLabel_.setVisible(sing); measure_.setVisible(sing);
         takes_.setVisible(!none); relay_.setVisible(!none && !hasService()); back_.setVisible(!none);
         measure_.setButtonText(stats_.calibrating ? "Measuring..." : "Measure my interface delay");
@@ -429,7 +437,7 @@ private:
     sameroom::Stats stats_;
     Label title_, note_, trimLabel_, voiceLabel_;
     TextButton producer_{"I'm the producer"}, singer_{"I'm the singer"}, buttonA_, buttonB_,
-               measure_{"Measure my interface delay"}, takes_{"Takes folder"}, relay_{"Relay"}, back_{"Change role"};
+               measure_{"Measure my interface delay"}, takes_{"Takes folder"}, relay_{"Relay"}, replay_{"Play back last vocal"}, back_{"Change role"};
     TextEditor boxA_, boxB_;
     ClearButton clear_;
     TextButton help_{"How it works"};
