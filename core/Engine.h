@@ -4,6 +4,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -30,6 +31,21 @@ struct SongClock {
     int64_t loopStart = 0, loopEnd = 0;
     int32_t lead = 0;         // singer's u minus producer's u (negative: behind)
     uint32_t rate = 0;
+    // The newest recording: the stretch [recU0, recU1) of one epoch, beginning at recPos in the
+    // song. The singer normally runs behind, so they know of it before they get there.
+    uint32_t recId = 0, recEpoch = 0;
+    int64_t recU0 = 0, recU1 = 0, recPos = 0;
+    static constexpr int64_t kOpen = INT64_MAX;   // recU1 while it is still being recorded
+};
+
+// A recording the producer can look at and put on a track. Positions are in song samples.
+struct TakeInfo {
+    uint32_t id = 0;
+    int number = 0;                         // 1 for the first one of the session
+    int64_t from = 0, to = 0;               // what was recorded
+    int64_t soundFrom = -1, soundTo = -1;   // the first and last sound in it, -1 when silent
+    bool complete = false;                  // everything has arrived
+    bool cut = false;                       // it ended while there was still sound
 };
 
 enum class Pass { Stopped, Learning, Take };
@@ -46,7 +62,11 @@ struct Stats {
     uint32_t gapSamples = 0;      // missing sound outside a take: the song for the singer, the vocal for the producer
     float keptSeconds = 0;        // producer: length of the last vocal, held by song position
     bool keptComplete = false;    // nothing known to be missing from it
-    uint32_t keptId = 0;          // which pass it was
+    uint32_t keptId = 0;          // which recording it is
+    int keptNumber = 0;
+    bool armed = false;           // producer: Record is on
+    bool recording = false;       // being saved right now, on both computers
+    float recordedSeconds = 0;
     int64_t keptFrom = -1, keptTo = -1;   // where its first and last sound are in the song, -1 when silent
     bool keptCut = false;         // the song was stopped while there was still sound
     int64_t heardFrom = -1, heardTo = -1, heardEnd = -1;   // the same for the pass being sung now, and how far it has arrived
@@ -88,6 +108,12 @@ public:
     void setTrim(int samples) { trim_ = samples; }         // producer: shifts the vocal earlier
     void setTestClick(bool on) { testClick_ = on; }        // producer: a click on each whole second
     void setReplay(bool on) { replay_ = on; }              // producer: play the last vocal by its timestamps
+    void setRecord(bool on) { record_ = on; }              // producer: save while the song plays. Stopping it ends this too.
+    void setLiveTake(bool on) { liveTake_ = on; }          // producer: let the singer run ahead on parts they have. Not offered in the plugin.
+    std::vector<TakeInfo> takes() const;                   // producer: the last recordings, oldest first
+    std::vector<float> peaks(uint32_t take, int columns) const;
+    std::shared_ptr<const SongCache> takeAudio(uint32_t take) const;
+    void selectTake(uint32_t take);
     void setMonitor(float gain) { monitor_ = gain; }       // singer: own voice in the output
     void setLoopback(int samples) { loopback_ = samples; } // singer: interface round trip
     int loopback() const { return loopback_; }
@@ -123,10 +149,16 @@ private:
     std::vector<uint8_t> header(uint8_t type) const;
     void sendBacking(int64_t pos, int n);
     void resetPeer(uint32_t peer);
-    void writeTake(uint32_t epoch, int64_t songPos, int64_t offset, const int32_t*, int);
-    void closeTake(uint32_t epoch);
-    void keepVocal(uint32_t epoch, int64_t pos, int64_t skip, const int32_t*, int);
+    struct Rec { uint32_t epoch = 0; int64_t u0 = 0, u1 = 0, pos = 0; bool looping = false; int64_t loopStart = 0, loopEnd = 0; };
+    void noteRecording(const SongClock&);
+    std::pair<const uint32_t, Rec>* recordingAt(uint32_t epoch, int64_t u, int n);
+    void sendVocal(const Chunk&, std::pair<const uint32_t, Rec>*);
+    void saveVocal(uint32_t rec, const Rec&, int64_t u, int64_t runU, const int32_t*, int);
+    void writeTake(uint32_t rec, int64_t songPos, int64_t offset, const int32_t*, int);
+    void closeTake(uint32_t rec);
+    void keepVocal(uint32_t rec, const Rec&, int64_t u, const int32_t*, int);
     void chooseVocal();
+    TakeInfo describe(uint32_t rec) const;
     void solveCalibration();
 
     const Role role_;
@@ -156,10 +188,14 @@ private:
     float gain_ = 0, lastL_ = 0, lastR_ = 0;
     double drift_ = 0; int driftN_ = 0, behindN_ = 0;
     bool heard_ = false;
+    bool recOn_ = false, ranArmed_ = false;   // producer
+    uint32_t lastRec_ = 0;
 
     // shared
     std::atomic<int> trim_{0}, loopback_{0}, peerLoopback_{0}, calState_{0}, peerRate_{0};
     std::atomic<const SongCache*> replayNow_{nullptr};
+    std::atomic<bool> record_{false}, liveTake_{false}, recNow_{false};
+    std::atomic<int64_t> recFrames_{0};
     std::atomic<bool> replay_{false}, testClick_{false}, peerSeen_{false}, versionOk_{true}, pastLoaded_{false}, peerPastLoaded_{false};
     std::atomic<float> monitor_{0}, srttMs_{0}, jitterMs_{60};
     std::atomic<uint32_t> epochNow_{0}, late_{0}, gaps_{0};
@@ -180,11 +216,18 @@ private:
     double srtt_ = 0, rttvar_ = 0, tokens_ = 0; int64_t lastPump_ = 0;
     float margin_ = 0; uint32_t marginEpoch_ = 0;
     std::map<uint32_t, OpenTake> takes_;
-    // Vocals by song position, so that one sung on a loading pass can still be recorded in time.
-    struct Sung { std::unique_ptr<SongCache> audio; bool looping = false; int64_t loopStart = 0, loopEnd = 0; int64_t frames = 0, loud = 0, from = -1, to = -1, end = -1; };
+    std::map<uint32_t, Rec> recs_;
+    std::deque<Chunk> recent_;   // singer: what was just sung without being recorded, in case word of a recording comes late
+    // Recordings by song position, so they can be drawn and put on a track in time.
+    struct Sung { std::shared_ptr<SongCache> audio; Rec rec; int number = 0; int64_t from = 0, to = 0, soundFrom = -1, soundTo = -1, endU = 0, lastWrite = 0; std::map<int64_t, float> peaks; };
+    static constexpr int kPeakBin = 512;
+    static constexpr size_t kTakesHeld = 10;
+    static constexpr int kMinutesHeld = 40;   // about 450 MB. Older ones are still in the takes folder.
+    mutable std::mutex takesMutex_;   // sung_, kept_
     std::map<uint32_t, Sung> sung_;
     uint32_t kept_ = 0;
-    std::deque<std::pair<int64_t, std::unique_ptr<SongCache>>> retired_;   // the audio thread may still be reading
+    int takeCount_ = 0;
+    std::deque<std::pair<int64_t, std::shared_ptr<SongCache>>> retired_;   // the audio thread may still be reading
     std::vector<float> calOut_, calIn_;
     size_t calPos_ = 0;
     int64_t calWait_ = 0, quiet_ = 0;   // the singer's own voice stays muted while the headphones are at the microphone
@@ -192,6 +235,7 @@ private:
 
     mutable std::mutex statsMutex_;
     Stats stats_;
+    std::vector<TakeInfo> takeList_;
 };
 
 } // namespace sameroom

@@ -9,14 +9,14 @@ An Audio Unit for Logic Pro. A producer in one city runs the session, a singer i
 2. Double-click `SameRoom-mac.pkg`. SameRoom isn't notarized by Apple, so macOS will block it the first time. Open **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
 3. Click through the installer, then open Logic Pro.
 
-It installs for your user account, in `~/Library/Audio/Plug-Ins/Components`, and replaces any older version there. Both people should use the same version. It is shown at the bottom of the plugin.
+It installs for your user account, in `~/Library/Audio/Plug-Ins/Components`, and replaces any older version there. Both people need the same version. It is shown at the bottom of the plugin.
 
 To install by hand instead, get `SameRoom-mac.zip` from the [latest release](https://github.com/prasangmisra/sameroom/releases/latest), unzip it into that folder, and run `xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/SameRoom.component` in Terminal if macOS blocks it.
 
-## How it hides the delay
-The producer's mix is stored on the singer's computer the first time each section plays. On the next pass the singer's copy starts slightly *ahead* of the producer's Logic, by enough to cover the internet delay both ways. The vocal therefore reaches Logic at the moment its playhead gets to that spot. Normal recording, punch-in and cycle recording work because, to Logic, the vocal is simply arriving live.
+## How it lands in time
+Live, the producer hears the singer a little late, because the song goes out over the internet and the voice comes back. While recording, every moment of the voice is stamped with the song position the singer heard at that moment. The recording therefore goes back to exactly that spot in the song, however long it took to arrive.
 
-Vocals travel as uncompressed 24-bit audio. Lost packets are resent before they are needed. Both computers also keep a WAV of every pass in `Music/SameRoom Takes`, including anything that came too late for Logic.
+Recordings travel as uncompressed 24-bit audio, and lost packets are resent until everything has arrived. Both computers keep an identical WAV of every recording in `Music/SameRoom Takes`. Nothing is saved while Record is off.
 
 ## Producer setup
 1. Put the backing tracks in a summing Track Stack. Leave the vocal track out of it, otherwise the singer hears themselves twice.
@@ -40,25 +40,23 @@ A code works once and expires after an hour. One wrong try cancels it, so just c
 Audio goes directly between the two computers when their networks allow it, and through a relay when they don't. It is encrypted either way. If the code service can't be reached, the producer gets a long invite to send in a chat instead.
 
 ## Recording
-The panel on the producer's side shows these three steps, names the bars, and says when to stop.
+The producer can talk, play the song and rehearse freely. Nothing is saved until Record is on. The panel shows these steps, names the bars, and says when to stop.
 
-1. **Singer sings.** Move the playhead about 4 bars before the part you want. Press Play, not Record. The producer hears the vocal late, but it is saved in time. Press Stop about 3 seconds after the last line.
-2. **Load the vocal.** The panel shows which bars were sung. Press *Play back last vocal*.
-3. **Record it.** Click R on the vocal track, move the playhead to the bar the panel names, and press Record. It counts down, then says *Press Stop now*. Afterwards press *Back to live singer*.
+1. **Record the singer.** Mute your talk mic, so it doesn't go into the song. Press *Record singer*, move the playhead about 4 bars before the part, and press Play. Press Stop about 3 seconds after the last line, which also switches Record off. You can also press Record while the song is playing, to keep only a stretch of it.
+2. **Check it.** The recording appears as a waveform, with its bars and length. The last 10 are kept in the plugin, for up to 40 minutes in all, and **<** and **>** go through them.
+3. **Put it on the track**, in either of two ways:
+   - Drag the waveform onto the vocal track, at the bar shown above it. The file begins exactly on that bar. *Show file* gives the same file in Finder.
+   - Press *Play it onto the track*, click R on the vocal track, and press Record in Logic from the bar the panel names. It counts down, then says *Press Stop now*. Afterwards press *Back to live singer*.
 
-Bar numbers become minutes and seconds if the song changes time signature.
-
-**Live, for punching in**
-1. Play the section once so the singer's computer can load it. Bouncing the project should load it all at once.
-2. Stop, go back to the same spot and play again. When it shows *Take*, record and punch as usual.
-3. Start playback a bar or two early. The singer joins a second or two into the song, because of the head start.
+If the song changes time signature, minutes and seconds are shown instead of bars, and the file begins at the start of the song.
 
 ## Check the alignment once
-On the producer's side tick *Send test click instead of vocal*, record a few seconds on the vocal track, and zoom in. A click should sit on each whole second of the project's sample count. If it is late by N samples, set *Move vocal earlier* to N.
+This matters for *Play it onto the track*. On the producer's side tick *Send test click instead of vocal*, record a few seconds on the vocal track, and zoom in. A click should sit on each whole second of the project's sample count. If it is late by N samples, set *Move vocal earlier* to N.
 
 ## Known limits
 - A network that blocks UDP altogether will not work, even with the relay.
-- If the project changes tempo inside a cycle region, the jump back may break the take.
+- The singer hears the song slightly behind the producer. If the song stops right after the last note, the end of the recording is missing.
+- If the project changes tempo inside a cycle region, the jump back may break the recording.
 - While stopped, the producer can talk to the singer only through a microphone routed to Bus 20.
 
 ## Building

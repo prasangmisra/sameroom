@@ -1,4 +1,5 @@
 #include "Processor.h"
+#include "TakeView.h"
 #include "Visuals.h"
 
 using namespace juce;
@@ -20,10 +21,31 @@ public:
     }
 };
 
+class RecordButton : public Button {
+public:
+    RecordButton() : Button("Record singer") {}
+    void set(bool armed, bool recording, bool suggested) { armed_ = armed; recording_ = recording; suggested_ = suggested; repaint(); }
+    void paintButton(Graphics& g, bool over, bool) override {
+        const auto r = getLocalBounds().toFloat().reduced(1);
+        const bool on = armed_ || recording_;
+        g.setColour((on ? kRec : Colour(0xff3b444d)).brighter(over && isEnabled() ? 0.1f : 0.0f).withAlpha(isEnabled() ? 1.0f : 0.5f));
+        g.fillRoundedRectangle(r, 6.0f);
+        if (suggested_ && isEnabled() && !on) { g.setColour(kRec); g.drawRoundedRectangle(r, 6.0f, 2.0f); }
+        const auto dot = Rectangle<float>(14, 14).withCentre({r.getX() + 20, r.getCentreY()});
+        g.setColour((on ? Colours::white : kRec).withAlpha(isEnabled() ? 1.0f : 0.4f));
+        if (recording_) g.fillRect(dot.reduced(1)); else g.fillEllipse(dot);
+        g.setColour(on ? Colours::white : isEnabled() ? kText : kDim);
+        g.setFont(FontOptions(16.0f, Font::bold));
+        g.drawText(getButtonText(), r.withTrimmedLeft(36).toNearestInt(), Justification::centredLeft);
+    }
+private:
+    bool armed_ = false, recording_ = false, suggested_ = false;
+};
+
 class Editor : public AudioProcessorEditor, private Timer {
 public:
-    explicit Editor(Processor& p) : AudioProcessorEditor(p), p_(p), relayPage_(p.relay()) {
-        for (auto* b : {&producer_, &singer_, &buttonA_, &buttonB_, &measure_, &takes_, &back_, &help_, &relay_, &replay_}) {
+    explicit Editor(Processor& p) : AudioProcessorEditor(p), p_(p), takeView_(p), relayPage_(p.relay()) {
+        for (auto* b : {&producer_, &singer_, &buttonA_, &buttonB_, &measure_, &takes_, &back_, &help_, &relay_, &replay_, &file_, &older_, &later_}) {
             addAndMakeVisible(b);
             b->setColour(TextButton::buttonColourId, Colour(0xff3b444d));
             b->setColour(TextButton::textColourOffId, kText);
@@ -92,11 +114,19 @@ public:
         click_.onClick = [this] { p_.setTestClick(click_.getToggleState()); };
 
         replay_.onClick = [this] { p_.setReplay(!stats_.replaying); refresh(); };
+        addAndMakeVisible(record_);
+        record_.onClick = [this] { p_.setRecord(!stats_.armed); refresh(); };
+        addChildComponent(takeView_);
+        takeView_.onDropped = [this] { dropped_ = stats_.keptId; refresh(); };
+        file_.onClick = [this] { if (const auto e = p_.exportTake(stats_.keptId); e.file.existsAsFile()) e.file.revealToUser(); };
+        file_.setTooltip("Shows the same file in Finder, to drag it from there");
+        older_.onClick = [this] { step(-1); };
+        later_.onClick = [this] { step(1); };
         relay_.onClick = [this] { relayPage_.show(); };
         addChildComponent(relayPage_);
         addChildComponent(page_);
         newer_ = installedVersion();
-        setSize(520, 650);
+        setSize(520, 710);
         refresh();
         startTimerHz(20);
     }
@@ -107,7 +137,7 @@ public:
         g.setColour(waiting ? kWarn : kDim);
         g.setFont(FontOptions(12.5f));
         g.drawText("Version " SAMEROOM_VERSION + (waiting ? ". Version " + newer_ + " is installed: quit and reopen Logic to use it." : String()),
-                   20, 622, 480, 18, Justification::centredLeft);
+                   20, 684, 480, 18, Justification::centredLeft);
         const bool chosen = p_.choice() != Processor::Choice::None;
         if (!chosen) {
             g.setColour(kDim);
@@ -116,15 +146,14 @@ public:
                              "records onto the producer's track in time.", 20, 280, 480, 60, Justification::topLeft, 3, 1.0f);
             return;
         }
-        auto panel = Rectangle<int>(20, 274, 480, 232);
+        auto panel = Rectangle<int>(20, 274, 480, 294);
         g.setColour(kPanel);
         g.fillRoundedRectangle(panel.toFloat(), 6.0f);
         panel.reduce(16, 12);
 
         const bool prod = p_.choice() == Processor::Choice::Producer;
         if (prod) steps(g, panel.removeFromTop(24), guiding_ ? guide_.step : 0);
-        else panel.removeFromTop(0);
-        panel.removeFromTop(prod ? 8 : 0);
+        if (prod) panel.removeFromTop(8 + 36 + 6);   // the Record button is here
 
         String head, sub;
         Colour c = kText;
@@ -136,29 +165,25 @@ public:
         g.setFont(FontOptions(14.0f));
         g.drawFittedText(sub, panel.removeFromTop(54), Justification::topLeft, 3, 1.0f);
 
-        if (prod) panel.removeFromTop(40);   // the button is here
-        else {
+        if (!prod) {
             g.setColour(kDim);
             g.drawFittedText("Turn on I to hear yourself, and wear headphones, not speakers. Hear yourself twice? Set My voice in headphones to 0.\n"
                              "Just sing. You never press play or record.", panel.removeFromTop(66), Justification::topLeft, 3, 1.0f);
         }
-        if (guiding_ && guide_.progress >= 0) {
-            auto bar = panel.withSizeKeepingCentre(panel.getWidth(), 10).toFloat();
-            g.setColour(Colour(0xff171b20));
-            g.fillRoundedRectangle(bar, 5.0f);
-            g.setColour(guide_.progress >= 1 ? kGood : kRec);
-            g.fillRoundedRectangle(bar.withWidth(jmax(10.0f, bar.getWidth() * guide_.progress)), 5.0f);
+        if (prod) {
+            if (takeText_.isNotEmpty()) {
+                g.setColour(kDim);
+                g.setFont(FontOptions(13.0f));
+                g.drawText(takeText_, 36, 428, 370, 22, Justification::centredLeft);
+            }
             return;
         }
         panel = panel.removeFromBottom(44);
 
-        const bool take = stats_.pass == Pass::Take;
         const std::pair<String, String> cells[] = {
             {"Round trip", stats_.linked ? String(roundToInt(stats_.rttMs)) + " ms" : "-"},
-            {"Track loaded", String(roundToInt(stats_.loadedSeconds)) + " s"},
-            p_.choice() == Processor::Choice::Producer
-                ? std::pair<String, String>{"Vocal arrives early by", take && stats_.marginMs > 0 ? String(roundToInt(stats_.marginMs)) + " ms" : "-"}
-                : std::pair<String, String>{"Your interface delay", stats_.loopbackMs > 0 ? String(stats_.loopbackMs, 1) + " ms" : "not measured"}};
+            {"Song received", String(roundToInt(stats_.loadedSeconds)) + " s"},
+            {"Your interface delay", stats_.loopbackMs > 0 ? String(stats_.loopbackMs, 1) + " ms" : "not measured"}};
         const int w = panel.getWidth() / 3;
         for (auto& cell : cells) {
             auto box = panel.removeFromLeft(w);
@@ -187,16 +212,21 @@ public:
         };
         row(92, boxA_, buttonA_, &clear_);
         row(130, boxB_, buttonB_, nullptr);
-        trimLabel_.setBounds(16, 512, 200, 28);  trim_.setBounds(216, 512, 284, 28);
-        voiceLabel_.setBounds(16, 512, 200, 28); voice_.setBounds(216, 512, 284, 28);
-        click_.setBounds(16, 542, 300, 28);
-        replay_.setBounds(36, 404, 210, 32);
-        measure_.setBounds(20, 540, 235, 32);
+        trimLabel_.setBounds(16, 574, 200, 28);  trim_.setBounds(216, 574, 284, 28);
+        voiceLabel_.setBounds(16, 574, 200, 28); voice_.setBounds(216, 574, 284, 28);
+        click_.setBounds(16, 604, 300, 28);
+        record_.setBounds(36, 318, 210, 36);
+        older_.setBounds(420, 428, 30, 22);
+        later_.setBounds(454, 428, 30, 22);
+        takeView_.setBounds(36, 454, 448, 62);
+        replay_.setBounds(36, 524, 210, 32);
+        file_.setBounds(254, 524, 130, 32);
+        measure_.setBounds(20, 603, 235, 32);
         relayPage_.setBounds(getLocalBounds());
         const int w = hasService() ? 235 : 153;
-        takes_.setBounds(20, 580, w, 34);
-        relay_.setBounds(183, 580, 154, 34);
-        back_.setBounds(500 - w, 580, w, 34);
+        takes_.setBounds(20, 642, w, 34);
+        relay_.setBounds(183, 642, 154, 34);
+        back_.setBounds(500 - w, 642, w, 34);
     }
 
 private:
@@ -215,7 +245,7 @@ private:
     }
 
     static void steps(Graphics& g, Rectangle<int> r, int now) {
-        const char* const names[] = {"1  Singer sings", "2  Load the vocal", "3  Record it"};
+        const char* const names[] = {"1  Record the singer", "2  Check it", "3  Put it on the track"};
         const int w = r.getWidth() / 3;
         for (int i = 0; i < 3; ++i) {
             const auto box = r.removeFromLeft(w).reduced(2, 0);
@@ -245,7 +275,7 @@ private:
             head = "No audio reaching SameRoom"; c = kWarn;
             sub = prod ? "Check that the blue power button above is on and that a send feeds this aux, then press play once."
                        : "Check that the blue power button above is on, and that input monitoring (I) is on for this track.";
-        } else if (guiding_ && !(stats_.pass == Pass::Take && !stats_.replaying && stats_.lateSamples > 0 && !stats_.pastLoadedTrack)) {
+        } else if (guiding_) {
             head = guide_.head; sub = guide_.sub;
             c = guide_.tone == Guide::Tone::Good ? kGood : guide_.tone == Guide::Tone::Warn ? kWarn : guide_.tone == Guide::Tone::Rec ? kRec : kText;
         } else if (stats_.calibrating) {
@@ -283,13 +313,12 @@ private:
             else if (mode_ == Mode::Swapping && !prod) sub = "Your producer still has to paste this reply and press Connect now. If they have, both press x and try new codes.";
             else if (mode_ == Mode::Swapping) sub = replied_ ? "Trying to reach your singer." : "Send the invite, then paste the reply you get back.";
             else sub = "Use the box above to start.";
-        } else if (prod) {   // only a live take with holes gets here
-            head = "Some of it came late"; c = kWarn;
-            sub = "The live recording has gaps, but the vocal is still saved whole. Press Stop after the last line, then use Play back last vocal.";
+        } else if (stats_.recording) {
+            head = "Recording " + Guide::clock(std::floor(stats_.recordedSeconds)); c = kRec;
+            sub = "Sing with what you hear. Your voice is being saved, in time, on both computers.";
         } else if (stats_.pass != Pass::Stopped) {
-            head = "Sing with what you hear"; c = kGood;
-            sub = stats_.pass == Pass::Take && stats_.pastLoadedTrack ? "This part of the song hasn't reached you yet. Your producer has to play it once more."
-                                                                      : "Your voice is being saved, in time. Your producer stops the song when the part is done.";
+            head = "Live, not recording"; c = kText;
+            sub = "Your producer hears you, and nothing is being saved. This turns red when they record.";
         } else {
             head = "Connected and ready"; c = kGood;
             sub = p_.monitor() <= 0 ? "Your own voice is turned off. To hear yourself, raise My voice in headphones below."
@@ -345,6 +374,54 @@ private:
         } else if (m.state() == ::Meeting::State::Linking && (link == State::Connected || link == State::Failed || link == State::EndedByPeer)) {
             m.cancel();   // its work is done
         }
+    }
+
+    void step(int by) {
+        for (size_t i = 0; i < takes().size(); ++i)
+            if (list_[i].id == stats_.keptId) {
+                const auto to = (int) i + by;
+                if (to >= 0 && to < (int) list_.size()) p_.selectTake(list_[(size_t) to].id);
+                break;
+            }
+        refresh();
+    }
+    const std::vector<sameroom::TakeInfo>& takes() { return list_ = p_.takes(); }
+
+    // The Record button, and the selected recording with what can be done with it.
+    void showTakes() {
+        const bool prod = p_.choice() == Processor::Choice::Producer;
+        const bool playing = p_.transport().playing;
+        record_.setVisible(prod);
+        record_.setEnabled(stats_.armed || (stats_.linked && !stats_.rateMismatch && running_ && !(stats_.replaying && playing)));
+        record_.setButtonText(stats_.recording ? "Stop recording" : stats_.armed ? "Armed, press Play" : "Record singer");
+        record_.set(stats_.armed, stats_.recording, guiding_ && guide_.pressRecord);
+
+        takes();
+        size_t at = 0;
+        while (at < list_.size() && list_[at].id != stats_.keptId) ++at;
+        const bool any = prod && at < list_.size();
+        for (Component* c : {(Component*) &takeView_, (Component*) &replay_, (Component*) &file_}) c->setVisible(any);
+        older_.setVisible(any && list_.size() > 1); later_.setVisible(any && list_.size() > 1);
+        takeText_ = {};
+        if (!any) return;
+        const auto& t = list_[at];
+        const auto where = p_.plannedExport(t);
+        const int from = p_.barAt(t.from), to = p_.barAt(jmax(t.from, t.to - 1));
+        takeText_ << "Take " << t.number << (from > 0 && to > 0 ? "   bars " + String(from) + " to " + String(to) : String())
+                  << "   " << Guide::clock((double) (t.to - t.from) / jmax(1, stats_.rate));
+        const bool usable = t.complete && t.soundFrom >= 0 && !stats_.recording;
+        if (usable) takeText_ << "   Drop it at " << (where.bar > 0 ? "bar " + String(where.bar) : String("the start of the song"));
+        takeView_.update(t, playing, guiding_ && guide_.step == 3 ? guide_.progress : -1.0f);
+        takeView_.setTooltip(usable ? "Drag this onto your vocal track, at " + (where.bar > 0 ? "bar " + String(where.bar) : String("the start of the song")) : String());
+        const bool stopped = stats_.pass == Pass::Stopped && !stats_.armed;
+        older_.setEnabled(stopped && !stats_.replaying && at > 0);
+        later_.setEnabled(stopped && !stats_.replaying && at + 1 < list_.size());
+        file_.setEnabled(usable && !playing);
+        replay_.setButtonText(stats_.replaying ? "Back to live singer" : "Play it onto the track");
+        replay_.setEnabled(stats_.replaying || (usable && stopped));
+        const bool press = guiding_ && guide_.pressPlace;
+        replay_.setColour(TextButton::buttonColourId, press ? kGood : Colour(0xff3b444d));
+        replay_.setColour(TextButton::textColourOffId, press ? kBack : kText);
     }
 
     void acceptInvite() {
@@ -459,7 +536,8 @@ private:
         }
         if (stats_.pass != Pass::Stopped) measured_ = false;
         guiding_ = canGuide();
-        if (guiding_) guide_ = Guide::forProducer(stats_, p_.transport(), p_.lastVocalUsed(stats_), [this](int64_t pos) { return p_.barAt(pos); });
+        if (guiding_) guide_ = Guide::forProducer(stats_, p_.transport(), p_.placed(stats_), [this](int64_t pos) { return p_.barAt(pos); });
+        showTakes();
         const auto c = p_.choice();
         const bool none = c == Processor::Choice::None, prod = c == Processor::Choice::Producer, sing = c == Processor::Choice::Singer;
         continueWhenReady();
@@ -467,21 +545,18 @@ private:
         if (relayPage_.isVisible()) relayPage_.update();
         picture_.update(prod, !none, stats_.linked, running_ ? p_.songLevel() : 0, running_ ? p_.voiceLevel() : 0, roundToInt(stats_.rttMs));
         producer_.setVisible(none); singer_.setVisible(none);
-        trim_.setVisible(prod); trimLabel_.setVisible(prod); click_.setVisible(prod); replay_.setVisible(prod);
-        replay_.setButtonText(stats_.replaying ? "Back to live singer" : "Play back last vocal");
-        const bool press = guiding_ && guide_.pressButton;
-        replay_.setColour(TextButton::buttonColourId, press ? kGood : Colour(0xff3b444d));
-        replay_.setColour(TextButton::textColourOffId, press ? kBack : kText);
-        replay_.setEnabled(stats_.replaying || (stats_.keptSeconds > 0 && stats_.pass == Pass::Stopped));
+        trim_.setVisible(prod); trimLabel_.setVisible(prod); click_.setVisible(prod);
         voice_.setVisible(sing); voiceLabel_.setVisible(sing); measure_.setVisible(sing);
         takes_.setVisible(!none); relay_.setVisible(!none && !hasService()); back_.setVisible(!none);
         measure_.setButtonText(stats_.calibrating ? "Measuring..." : "Measure my interface delay");
         measure_.setEnabled(!stats_.calibrating && stats_.pass == Pass::Stopped);
         String n;
+        const bool justDropped = prod && dropped_ != 0 && dropped_ == stats_.keptId && !stats_.armed && !stats_.replaying && stats_.pass == Pass::Stopped;
         if (none) n = "Which side of the session is this?";
         else if (message_.isNotEmpty()) n = message_;
-        else if (mode_ == Mode::Connected) n = prod ? "Follow the steps below. They change as you go."
-            : stats_.loopbackMs > 0 ? "Your producer runs the session. Just sing."
+        else if (mode_ == Mode::Connected) n = justDropped ? "If it isn't in the right place, move it to the bar in its name. Not on the track? Use Show file, or Play it onto the track."
+            : prod ? "Follow the steps below. They change as you go."
+            : stats_.loopbackMs > 0 ? "Your producer runs the session. You just sing."
                                     : "Measure your interface delay once before recording, so your vocal lands exactly in time.";
         else if (mode_ == Mode::Meeting) n = !prod || joinedAt_ ? "Connecting. This takes a few seconds."
             : "Your singer types this code into their SameRoom. It works once, for an hour.";
@@ -501,12 +576,17 @@ private:
     String newer_;
     Label title_, note_, trimLabel_, voiceLabel_;
     TextButton producer_{"I'm the producer"}, singer_{"I'm the singer"}, buttonA_, buttonB_,
-               measure_{"Measure my interface delay"}, takes_{"Takes folder"}, relay_{"Relay"}, replay_{"Play back last vocal"}, back_{"Change role"};
+               measure_{"Measure my interface delay"}, takes_{"Takes folder"}, relay_{"Relay"}, replay_, file_{"Show file"}, older_{"<"}, later_{">"}, back_{"Change role"};
     TextEditor boxA_, boxB_;
     ClearButton clear_;
     TextButton help_{"How it works"};
     SessionPicture picture_;
     HowItWorks page_;
+    RecordButton record_;
+    TakeView takeView_;
+    std::vector<sameroom::TakeInfo> list_;
+    String takeText_;
+    uint32_t dropped_ = 0;
     RelayPage relayPage_;
     std::function<void()> next_;
     TooltipWindow tips_{this};

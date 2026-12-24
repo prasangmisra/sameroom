@@ -13,6 +13,7 @@ Processor::Processor()
         if (engine_) engine_->receive(d, n);
     };
     for (auto& b : beats_) b = unknown;
+    for (auto& b : barStarts_) b = noBar;
     startThread(Thread::Priority::high);
 }
 
@@ -23,6 +24,7 @@ Processor::~Processor() {
 }
 
 juce::File Processor::takeFolder() {
+    if (otherTakeFolder() != juce::File()) return otherTakeFolder();
     return juce::File::getSpecialLocation(juce::File::userMusicDirectory).getChildFile("SameRoom Takes");
 }
 
@@ -148,7 +150,7 @@ void Processor::keepLog(const sameroom::Stats& s) {
     juce::String state;
     state << (choice_ == Choice::Producer ? "producer" : "singer") << ", link " << links[(int) link_.state()]
           << (link_.relayed() ? " through relay" : "") << (s.linked ? "" : " (silent)") << (link_.code().empty() || link_.foundPublicAddress() ? "" : ", no public address") << (link_.progress().empty() ? juce::String() : " [" + juce::String(link_.progress()) + "]") << relays[(int) relay_.state()] << meetings[(int) meeting_.state()] << ", audio " << (audio ? "running" : "NOT running")
-          << ", logic " << (hostPlaying_ ? "playing" : "stopped") << ", " << passes[(int) s.pass]
+          << ", logic " << (hostPlaying_ ? "playing" : "stopped") << ", " << passes[(int) s.pass] << (s.recording ? ", RECORDING" : s.armed ? ", record armed" : "")
           << (s.pastLoadedTrack ? ", past loaded track" : "") << (s.lateSamples > 0 ? ", vocal late" : "")
           << (s.rateMismatch ? ", sample rates differ (" + juce::String(s.rate) + " here, " + juce::String(s.peerRate) + " there)" : juce::String()) << (s.versionMismatch ? ", versions differ" : "")
           << (audio && songLevel() > 0.001f ? ", song heard" : ", song silent")
@@ -190,9 +192,58 @@ void Processor::setMonitor(float v) { monitor_ = v; const juce::ScopedLock g(eng
 void Processor::setReplay(bool on) {
     const auto s = stats();
     if (on) playFrom_ = Guide::Transport::notPlayed;
-    else if (Guide::playedAll(s, transport())) usedVocal_ = s.keptId;
+    else if (Guide::playedAll(s, transport())) placed_ = s.keptId;
     const juce::ScopedLock g(engineLock_);
     if (engine_) engine_->setReplay(on);
+}
+
+void Processor::setRecord(bool on) {
+    if (on) setReplay(false);
+    const juce::ScopedLock g(engineLock_);
+    if (engine_) engine_->setRecord(on);
+}
+std::vector<sameroom::TakeInfo> Processor::takes() const {
+    const juce::ScopedLock g(engineLock_);
+    return engine_ ? engine_->takes() : std::vector<sameroom::TakeInfo>{};
+}
+std::vector<float> Processor::peaks(juce::uint32 take, int columns) const {
+    const juce::ScopedLock g(engineLock_);
+    return engine_ ? engine_->peaks(take, columns) : std::vector<float>{};
+}
+void Processor::selectTake(juce::uint32 take) { const juce::ScopedLock g(engineLock_); if (engine_) engine_->selectTake(take); }
+
+Processor::Export Processor::plannedExport(const sameroom::TakeInfo& t) const {
+    if (const int vocal = barAt(t.soundFrom >= 0 ? t.soundFrom : t.from); vocal > 0)
+        for (int b = std::max(1, vocal - 1); b <= vocal; ++b)   // the bar before may never have been played
+            if (b < (int) barStarts_.size() && barStarts_[(size_t) b] != noBar && barStarts_[(size_t) b] >= 0) return {{}, b, barStarts_[(size_t) b]};
+    return {};
+}
+
+Processor::Export Processor::exportTake(juce::uint32 id) {
+    if (const auto known = exports_.find(id); known != exports_.end() && known->second.file.existsAsFile()) return known->second;
+    std::shared_ptr<const sameroom::SongCache> audio;
+    { const juce::ScopedLock g(engineLock_); if (engine_) audio = engine_->takeAudio(id); }
+    for (const auto& t : takes()) {
+        if (t.id != id || !audio || !t.complete || t.soundFrom < 0 || rate_ <= 0) continue;
+        auto e = plannedExport(t);
+        const auto folder = takeFolder().getChildFile("For the track");
+        folder.createDirectory();
+        // A song may already be using an earlier file of this name, so it is never replaced.
+        e.file = folder.getNonexistentChildFile("SameRoom take " + juce::String(t.number)
+                                                + (e.bar > 0 ? " - drop at bar " + juce::String(e.bar) : juce::String(" - drop at the start of the song")), ".wav");
+        sameroom::TakeFile out(e.file.getFullPathName().toStdString(), (uint32_t) rate_, e.start);
+        std::vector<int32_t> block(4096);
+        for (auto p = e.start; p < t.to; p += (juce::int64) block.size()) {
+            const int n = (int) std::min<juce::int64>((juce::int64) block.size(), t.to - p);
+            for (int i = 0; i < n; ++i) { float v = 0, same; block[(size_t) i] = audio->get(p + i, v, same) ? sameroom::toInt24(v) : 0; }
+            out.write(p - e.start, block.data(), n);
+        }
+        out.finish();
+        if (!out.complete()) { e.file.deleteFile(); return {}; }
+        note("saved " + e.file.getFileName());
+        return exports_[id] = e;
+    }
+    return {};
 }
 
 void Processor::learnBars(const juce::AudioPlayHead::PositionInfo& p, juce::int64 pos) {
@@ -204,6 +255,12 @@ void Processor::learnBars(const juce::AudioPlayHead::PositionInfo& p, juce::int6
     if (beatsPerBar_ > 0 && std::abs(beatsPerBar_ - perBar) > 0.001f) meterChanges_ = true;
     beatsPerBar_ = perBar;
     beatsPerSecond_ = (float) (*bpm / 60.0);
+    // Where the bar at the playhead began. Exact when it began in the block just before this one,
+    // which every bar the song plays through does once.
+    const double inBar = *ppq - std::floor(*ppq / perBar + 1.0e-9) * perBar;
+    const auto bar = 1 + (juce::int64) std::floor(*ppq / perBar + 1.0e-9);
+    if (bar >= 1 && bar < (juce::int64) barStarts_.size() && (inBar * 60.0 / *bpm < 0.1 || barStarts_[(size_t) bar] == noBar))
+        barStarts_[(size_t) bar] = pos - (juce::int64) std::llround(inBar * 60.0 / *bpm * rate_);
     const double sec = (double) pos / rate_;
     if (const auto k = (size_t) sec; k < beats_.size()) beats_[k] = (float) (*ppq - (sec - (double) k) * *bpm / 60.0);
 }

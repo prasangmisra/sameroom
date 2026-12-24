@@ -8,6 +8,8 @@ static void check(bool ok, const char* what) { std::cout << (ok ? "ok   " : "FAI
 
 int main() {
     juce::ScopedJuceInitialiser_GUI gui;
+    const auto folder = juce::File::createTempFile("takes"); folder.createDirectory();
+    Processor::otherTakeFolder() = folder;
     Processor a, s;
     a.prepareToPlay(48000, 256); s.prepareToPlay(44100, 256);
     a.choose(Processor::Choice::Producer); s.choose(Processor::Choice::Singer);

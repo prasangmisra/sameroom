@@ -72,6 +72,7 @@ public:
     static constexpr int kPages = 4096;
     static constexpr int64_t kOffset = (int64_t) kPageFrames * 1024;  // room for negative positions
 
+    explicit SongCache(int channels = 2) : ch_(channels) {}
     ~SongCache() { for (auto& p : pages_) delete p.load(); }
 
     static bool inRange(int64_t pos) {
@@ -85,16 +86,16 @@ public:
         if (!p) return false;
         const int f = (int) (i % kPageFrames);
         if (!bit(p->valid, f)) return false;
-        l = p->audio[(size_t) f * 2].load(std::memory_order_relaxed);
-        r = p->audio[(size_t) f * 2 + 1].load(std::memory_order_relaxed);
+        l = p->audio[(size_t) (f * ch_)].load(std::memory_order_relaxed);
+        r = p->audio[(size_t) (f * ch_ + ch_ - 1)].load(std::memory_order_relaxed);
         return true;
     }
     void set(int64_t pos, float l, float r) {
         if (!inRange(pos)) return;
         auto* p = page(pos);
         const int f = (int) ((pos + kOffset) % kPageFrames);
-        p->audio[(size_t) f * 2].store(l, std::memory_order_relaxed);
-        p->audio[(size_t) f * 2 + 1].store(r, std::memory_order_relaxed);
+        p->audio[(size_t) (f * ch_)].store(l, std::memory_order_relaxed);
+        p->audio[(size_t) (f * ch_ + ch_ - 1)].store(r, std::memory_order_relaxed);
         p->valid[(size_t) f / 64].fetch_or(1ull << (f % 64), std::memory_order_release);
     }
     void setDelivered(int64_t pos, int n) {
@@ -137,7 +138,8 @@ public:
 
 private:
     struct Page {
-        std::vector<std::atomic<float>> audio = std::vector<std::atomic<float>>((size_t) kPageFrames * 2);
+        explicit Page(int channels) : audio((size_t) (kPageFrames * channels)) {}
+        std::vector<std::atomic<float>> audio;
         std::array<std::atomic<uint64_t>, kPageFrames / 64> valid{}, delivered{};
     };
     template <typename A> static bool bit(const A& a, int f) {
@@ -146,9 +148,10 @@ private:
     Page* page(int64_t pos) {
         auto& slot = pages_[(size_t) ((pos + kOffset) / kPageFrames)];
         auto* p = slot.load(std::memory_order_acquire);
-        if (!p) { p = new Page(); slot.store(p, std::memory_order_release); }
+        if (!p) { p = new Page(ch_); slot.store(p, std::memory_order_release); }
         return p;
     }
+    const int ch_;
     std::vector<std::atomic<Page*>> pages_ = std::vector<std::atomic<Page*>>(kPages);
 };
 

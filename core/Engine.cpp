@@ -7,7 +7,7 @@
 namespace sameroom {
 
 namespace {
-constexpr uint8_t kVersion = 2;
+constexpr uint8_t kVersion = 3;
 enum : uint8_t { pktClock = 1, pktBacking, pktTalk, pktVocal, pktAck, pktPing, pktPong, pktStatus };
 constexpr int64_t kTolerance = 64;       // Logic's playhead can be off by a few samples
 constexpr double kMaxBytesPerSec = 1.0e6; // ceiling for bursts and repairs
@@ -96,7 +96,7 @@ Engine::Engine(Role role, uint32_t rate, std::string folder)
     cur_.rate = rate;
     // Starting anywhere but 1 keeps a restarted producer from reusing the singer's current epoch.
     cur_.epoch = role == Role::Producer ? 1 + (std::random_device{}() & 0x3fffff) : 0;
-    if (role == Role::Producer) cur_.lead = talkLead();
+    if (role == Role::Producer) { cur_.lead = talkLead(); lastRec_ = std::random_device{}() & 0x3fffffff; }
     epochNow_ = cur_.epoch;
     calOut_.assign((size_t) (rate * 3), 0.0f);
     calIn_.assign((size_t) (rate * 3), 0.0f);
@@ -161,7 +161,9 @@ void Engine::beginEpoch(bool playing, const HostState& h) {
     } else {
         // Far enough ahead for three resends of a lost packet to still arrive in time.
         const auto lead = (int32_t) (std::clamp(4 * rtt + std::max(300.0, 4 * jitter + 100), 400.0, 3000.0) * ms);
-        bool loaded = peerSeen_;
+        // Running ahead needs a stored copy of the song, which would also bring back anything said
+        // on an earlier pass. So by default the singer runs behind and hears the song as it is now.
+        bool loaded = peerSeen_ && liveTake_;
         for (int64_t k = 0; loaded && k < 2 * (int64_t) rate_; k += kGrid)
             loaded = cache_.isDelivered(advance(cur_, h.pos, lead + k));
         cur_.ahead = loaded;
@@ -227,6 +229,23 @@ void Engine::processProducer(const float* inL, const float* inR, float* outL, fl
     cur_.looping = h.looping;
     cur_.loopStart = h.loopStart;
     cur_.loopEnd = h.loopEnd;
+
+    // Saved only while Record is on and the song plays. Stopping the song ends both.
+    if (!h.playing && ranArmed_) record_ = false;
+    const bool want = record_;
+    ranArmed_ = want && (ranArmed_ || cur_.playing);
+    if (recOn_ && (!want || !cur_.playing || cur_.epoch != cur_.recEpoch)) {
+        if (cur_.playing && cur_.epoch == cur_.recEpoch) cur_.recU1 = cur_.recU0 + recFrames_;   // otherwise it ends with its epoch
+        recOn_ = false;
+    }
+    if (want && cur_.playing && !recOn_) {
+        cur_.recId = ++lastRec_; cur_.recEpoch = cur_.epoch;
+        cur_.recU0 = cur_.u; cur_.recU1 = SongClock::kOpen; cur_.recPos = h.pos;
+        recFrames_ = 0;
+        recOn_ = true;
+    }
+    if (recOn_) recFrames_ += n;
+    recNow_ = recOn_;
     clockOut_.push(cur_);
     uNow_ = cur_.u;
 
@@ -419,6 +438,9 @@ void Engine::resetPeer(uint32_t peer) {
         cache_.forEachBlock([this](int64_t p) { sendBacking(p, kGrid); });
     } else {
         cache_.invalidate();
+        recs_.clear();
+        recent_.clear();
+        recNow_ = false;
     }
 }
 
@@ -446,13 +468,72 @@ void Engine::sendBacking(int64_t pos, int n) {
     }
 }
 
-void Engine::writeTake(uint32_t epoch, int64_t songPos, int64_t offset, const int32_t* s, int n) {
+// Learns from the clock which stretch of the song is being recorded.
+void Engine::noteRecording(const SongClock& c) {
+    if (c.recId == 0) return;
+    const bool fresh = recs_.find(c.recId) == recs_.end();
+    auto& r = recs_[c.recId];
+    if (fresh) {
+        r = {c.recEpoch, c.recU0, c.recU1, c.recPos, c.looping != 0, c.loopStart, c.loopEnd};
+        for (auto& [id, old] : recs_)   // the message that it ended may have been lost
+            if (id != c.recId && old.epoch == r.epoch) old.u1 = std::min(old.u1, r.u0);
+        while (recs_.size() > 64) recs_.erase(recs_.begin());
+    }
+    r.u1 = std::min(r.u1, c.recU1);
+    if (role_ == Role::Singer) {
+        recNow_ = r.u1 == SongClock::kOpen && c.playing && c.epoch == r.epoch;
+        if (recNow_) recFrames_ = c.u - r.u0;
+    }
+    if (fresh && role_ == Role::Singer)
+        for (auto it = recent_.begin(); it != recent_.end();) {
+            auto* rec = recordingAt(it->epoch, it->u, it->n);
+            if (!rec) { ++it; continue; }
+            sendVocal(*it, rec);
+            it = recent_.erase(it);
+        }
+}
+
+std::pair<const uint32_t, Engine::Rec>* Engine::recordingAt(uint32_t epoch, int64_t u, int n) {
+    for (auto it = recs_.rbegin(); it != recs_.rend(); ++it)
+        if (it->second.epoch == epoch && u < it->second.u1 && u + n > it->second.u0) return &*it;
+    return nullptr;
+}
+
+// Singer. A recording is saved here and repeated until it arrives. Anything else is just sent
+// twice: late talk is useless, and must never queue up in front of a recording.
+void Engine::sendVocal(const Chunk& c, std::pair<const uint32_t, Rec>* rec) {
+    std::array<int32_t, kVocalMax> s;
+    for (int i = 0; i < c.n; ++i) s[(size_t) i] = toInt24(c.d[i]);
+    if (rec) saveVocal(rec->first, rec->second, c.u, c.runU, s.data(), c.n);
+    if (!peer_) return;
+    auto* stream = rec ? &vocalTx_[rec->first] : nullptr;
+    auto b = header(pktVocal);
+    Writer w{b};
+    w.put(c.epoch); w.put(rec ? rec->first : 0u); w.put(stream ? stream->nextSeq() : 0u);
+    w.put(c.u); w.put(c.runU); w.put(c.n);
+    for (int i = 0; i < c.n; ++i) w.s24(s[(size_t) i]);
+    if (!stream) { sendTalk(std::move(b)); return; }
+    Reliable::Item it;
+    it.bytes = std::move(b);
+    stream->items.push_back(std::move(it));
+}
+
+// Both computers cut the audio to the recording in the same way, so their files are the same.
+void Engine::saveVocal(uint32_t id, const Rec& r, int64_t u, int64_t runU, const int32_t* s, int n) {
+    const auto first = std::max(r.u0, runU);   // a singer who runs ahead joins a little into it
+    const auto a = std::max(u, first), b = std::min(u + n, r.u1);
+    if (a >= b) return;
+    writeTake(id, advance(r.pos, first - r.u0, r.looping, r.loopStart, r.loopEnd), a - first, s + (a - u), (int) (b - a));
+    if (role_ == Role::Producer) keepVocal(id, r, a, s + (a - u), (int) (b - a));
+}
+
+void Engine::writeTake(uint32_t id, int64_t songPos, int64_t offset, const int32_t* s, int n) {
     if (folder_.empty()) return;
-    auto& t = takes_[epoch];
+    auto& t = takes_[id];
     if (!t.file) {
         const auto stamp = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
-        const auto name = folder_ + "/take-" + std::to_string(stamp) + "-" + std::to_string(epoch)
+        const auto name = folder_ + "/take-" + std::to_string(stamp) + "-" + std::to_string(id)
             + "-at-" + std::to_string(songPos) + ".wav";
         t.file.reset(new TakeFile(name, rate_, songPos));
     }
@@ -460,55 +541,103 @@ void Engine::writeTake(uint32_t epoch, int64_t songPos, int64_t offset, const in
     t.lastWrite = now_;
 }
 
-void Engine::keepVocal(uint32_t epoch, int64_t pos, int64_t skip, const int32_t* s, int n) {
-    auto it = sung_.find(epoch);
+void Engine::keepVocal(uint32_t id, const Rec& r, int64_t u, const int32_t* s, int n) {
+    const std::lock_guard<std::mutex> g(takesMutex_);
+    auto it = sung_.find(id);
     if (it == sung_.end()) {
-        if (replay_ || replayNow_ || epoch != clock_.epoch) return;
-        it = sung_.emplace(epoch, Sung{std::make_unique<SongCache>(), clock_.looping != 0, clock_.loopStart, clock_.loopEnd}).first;
+        if (!sung_.empty() && id < sung_.begin()->first) return;   // so old that it was already let go
+        Sung fresh;
+        fresh.audio = std::make_shared<SongCache>(1);
+        fresh.number = ++takeCount_;
+        fresh.from = fresh.to = advance(r.pos, u - r.u0, r.looping, r.loopStart, r.loopEnd);
+        fresh.endU = u;
+        it = sung_.emplace(id, std::move(fresh)).first;
+        if (!replay_) kept_ = id;
     }
     auto& v = it->second;
-    int32_t peak = 0;
+    v.rec = r;
+    v.lastWrite = now_;
+    v.endU = std::max(v.endU, u + n);
     for (int i = 0; i < n; ++i) {
-        if (skip + i < 0) continue;
         const float x = fromInt24(s[i]);
-        const auto at = advance(pos, skip + i, v.looping, v.loopStart, v.loopEnd);
+        const auto at = advance(r.pos, u + i - r.u0, r.looping, r.loopStart, r.loopEnd);
         v.audio->set(at, x, x);
-        peak = std::max(peak, std::abs(s[i]));
-        if (std::abs(s[i]) > (1 << 23) / 100) {
-            v.from = v.from < 0 ? at : std::min(v.from, at);
-            v.to = std::max(v.to, at + 1);
+        v.from = std::min(v.from, at);
+        v.to = std::max(v.to, at + 1);
+        auto& peak = v.peaks[(at + SongCache::kOffset) / kPeakBin];
+        peak = std::max(peak, std::abs(x));
+        if (std::abs(x) > 0.01f) {
+            v.soundFrom = v.soundFrom < 0 ? at : std::min(v.soundFrom, at);
+            v.soundTo = std::max(v.soundTo, at + 1);
         }
-        v.end = std::max(v.end, at + 1);
-        ++v.frames;
     }
-    if (peak > (1 << 23) / 100) v.loud += n;
 }
 
-// Which vocal "the last one" is. A pass where nobody sang never replaces one where somebody did.
+// Points the audio thread at the chosen recording, and lets go of the oldest ones.
 void Engine::chooseVocal() {
     while (!retired_.empty() && now_ - retired_.front().first > 3000000) retired_.pop_front();
-    if (replay_) {
-        const auto k = sung_.find(kept_);
-        replayNow_.store(k == sung_.end() ? nullptr : k->second.audio.get(), std::memory_order_release);
-        return;
-    }
-    replayNow_.store(nullptr, std::memory_order_release);
-    const auto sang = [this](const Sung& s) { return s.loud > (int64_t) rate_ / 2; };
-    for (auto& [epoch, s] : sung_) {
-        const auto k = sung_.find(kept_);
-        if (s.frames > (int64_t) rate_ && (k == sung_.end() || epoch > kept_) && (k == sung_.end() || sang(s) || !sang(k->second))) kept_ = epoch;
-    }
-    for (auto it = sung_.begin(); it != sung_.end();) {
-        if (it->first == kept_ || it->first == epochNow_ || it->first == clock_.epoch) { ++it; continue; }
-        // Give late audio of a pass that has just ended a moment before judging it.
-        if (it->first > kept_ && epochNow_ - it->first < 2) { ++it; continue; }
+    const std::lock_guard<std::mutex> g(takesMutex_);
+    for (auto& [id, s] : sung_)   // when it ended, also if nothing arrived since
+        if (const auto r = recs_.find(id); r != recs_.end()) s.rec.u1 = r->second.u1;
+    const auto k = sung_.find(kept_);
+    replayNow_.store(replay_ && k != sung_.end() ? k->second.audio.get() : nullptr, std::memory_order_release);
+    int64_t held = 0;
+    for (auto& [id, s] : sung_) held += s.to - s.from;
+    for (auto it = sung_.begin(); it != sung_.end() && sung_.size() > 1 && (sung_.size() > kTakesHeld || held > (int64_t) rate_ * 60 * kMinutesHeld);) {
+        if (it->first == kept_ || it->first == clock_.recId) { ++it; continue; }
+        held -= it->second.to - it->second.from;
         retired_.emplace_back(now_, std::move(it->second.audio));
         it = sung_.erase(it);
     }
 }
 
-void Engine::closeTake(uint32_t epoch) {
-    auto it = takes_.find(epoch);
+// The caller holds takesMutex_.
+TakeInfo Engine::describe(uint32_t id) const {
+    TakeInfo t;
+    const auto it = sung_.find(id);
+    if (it == sung_.end()) return t;
+    const auto& s = it->second;
+    t.id = id; t.number = s.number; t.from = s.from; t.to = s.to; t.soundFrom = s.soundFrom; t.soundTo = s.soundTo;
+    const auto rx = vocalRx_.find(id);
+    const bool holes = rx != vocalRx_.end() && std::any_of(rx->second.got.begin(), rx->second.got.end(), [](uint64_t w) { return w != 0; });
+    const bool over = s.endU >= s.rec.u1 || (s.rec.epoch != epochNow_ && now_ - s.lastWrite > 400000 + (int64_t) (srtt_ * 2000));
+    t.complete = over && !holes;
+    t.cut = !s.rec.looping && s.soundFrom >= 0 && s.to - s.soundTo < (int64_t) rate_ / 4;
+    return t;
+}
+
+std::vector<TakeInfo> Engine::takes() const {
+    const std::lock_guard<std::mutex> s(statsMutex_);
+    return takeList_;
+}
+
+std::shared_ptr<const SongCache> Engine::takeAudio(uint32_t id) const {
+    const std::lock_guard<std::mutex> g(takesMutex_);
+    const auto it = sung_.find(id);
+    return it == sung_.end() ? nullptr : it->second.audio;
+}
+
+std::vector<float> Engine::peaks(uint32_t id, int columns) const {
+    std::vector<float> out((size_t) std::max(1, columns), 0.0f);
+    const std::lock_guard<std::mutex> g(takesMutex_);
+    const auto it = sung_.find(id);
+    if (it == sung_.end() || it->second.to <= it->second.from) return out;
+    const auto& s = it->second;
+    const double from = (double) (s.from + SongCache::kOffset) / kPeakBin, width = (double) (s.to - s.from) / kPeakBin;
+    for (const auto& [bin, peak] : s.peaks) {
+        const auto at = [&](double b) { return (size_t) std::clamp((b - from) / width * (double) out.size(), 0.0, (double) out.size() - 1); };
+        for (auto c = at((double) bin); c <= at((double) bin + 0.999); ++c) out[c] = std::max(out[c], peak);
+    }
+    return out;
+}
+
+void Engine::selectTake(uint32_t id) {
+    const std::lock_guard<std::mutex> g(takesMutex_);
+    if (sung_.count(id)) kept_ = id;
+}
+
+void Engine::closeTake(uint32_t id) {
+    auto it = takes_.find(id);
     if (it == takes_.end()) return;
     auto& f = *it->second.file;
     f.finish();
@@ -542,10 +671,13 @@ void Engine::handlePacket(const std::vector<uint8_t>& pkt) {
         c.epoch = r.get<uint32_t>(); c.playing = r.get<uint8_t>(); c.ahead = r.get<uint8_t>(); c.looping = r.get<uint8_t>();
         c.u = r.get<int64_t>(); c.pos = r.get<int64_t>(); c.loopStart = r.get<int64_t>(); c.loopEnd = r.get<int64_t>();
         c.lead = r.get<int32_t>(); c.rate = r.get<uint32_t>();
+        c.recId = r.get<uint32_t>(); c.recEpoch = r.get<uint32_t>();
+        c.recU0 = r.get<int64_t>(); c.recU1 = r.get<int64_t>(); c.recPos = r.get<int64_t>();
         if (!r.ok) return;
         peerRate_ = (int) c.rate;
         if (c.rate != rate_ || (lastEpochIn_ && (int32_t) (c.epoch - lastEpochIn_) < 0)) return;
         lastEpochIn_ = c.epoch;
+        noteRecording(c);
         clockIn_.put(c);
         break;
     }
@@ -570,11 +702,11 @@ void Engine::handlePacket(const std::vector<uint8_t>& pkt) {
     }
     case pktVocal: {
         if (role_ != Role::Producer) return;
-        const auto epoch = r.get<uint32_t>(); const bool playing = r.get<uint8_t>(); const auto seq = r.get<uint32_t>();
-        const auto u = r.get<int64_t>(), runU = r.get<int64_t>(), runPos = r.get<int64_t>();
+        const auto epoch = r.get<uint32_t>(); const auto id = r.get<uint32_t>(); const auto seq = r.get<uint32_t>();
+        const auto u = r.get<int64_t>(), runU = r.get<int64_t>();
         const int n = r.get<uint16_t>();
         if (!r.ok || n > kVocalMax || r.end - r.p < n * 3) return;
-        if (playing && !vocalRx_[epoch].accept(seq)) return;
+        if (id && !vocalRx_[id].accept(seq)) return;
         std::array<int32_t, kVocalMax> s;
         for (int i = 0; i < n; ++i) s[(size_t) i] = r.s24();
         if (epoch == epochNow_) {
@@ -585,12 +717,7 @@ void Engine::handlePacket(const std::vector<uint8_t>& pkt) {
                 margin_ = std::min(margin_ + 0.05f, m);
             }
         }
-        if (playing) {
-            // A singer who runs behind starts before the first note of the pass. That part is empty.
-            const auto lead = std::max<int64_t>(0, -runU);
-            writeTake(epoch, runPos + lead, u - runU - lead, s.data(), n);
-            keepVocal(epoch, runPos + lead, u - runU - lead, s.data(), n);
-        }
+        if (const auto rec = recs_.find(id); id && rec != recs_.end()) saveVocal(id, rec->second, u, runU, s.data(), n);
         break;
     }
     case pktAck: {
@@ -691,25 +818,12 @@ void Engine::tick(int64_t now) {
             for (int i = 0; i < c.n; ++i) w.s24(toInt24(0.5f * (c.d[i * 2] + c.d[i * 2 + 1])));
             sendTalk(std::move(b));
         } else {
-            std::array<int32_t, kVocalMax> s;
-            for (int i = 0; i < c.n; ++i) s[(size_t) i] = toInt24(c.d[i]);
-            if (c.playing) {
-                const auto lead = std::max<int64_t>(0, -c.runU);
-                writeTake(c.epoch, c.pos + lead, c.u - c.runU - lead, s.data(), c.n);
+            auto* rec = c.playing ? recordingAt(c.epoch, c.u, c.n) : nullptr;
+            sendVocal(c, rec);
+            if (!rec && c.playing) {
+                recent_.push_back(c);
+                while (recent_.size() > 1500) recent_.pop_front();
             }
-            if (!peer_) continue;
-            // Takes are repeated until they arrive. Talk while stopped is just sent twice, as
-            // late talk is useless and must never queue up in front of a take.
-            auto* stream = c.playing ? &vocalTx_[c.epoch] : nullptr;
-            auto b = header(pktVocal);
-            Writer w{b};
-            w.put(c.epoch); w.put(c.playing); w.put(stream ? stream->nextSeq() : 0u);
-            w.put(c.u); w.put(c.runU); w.put(c.pos); w.put(c.n);
-            for (int i = 0; i < c.n; ++i) w.s24(s[(size_t) i]);
-            if (!stream) { sendTalk(std::move(b)); continue; }
-            Reliable::Item it;
-            it.bytes = std::move(b);
-            stream->items.push_back(std::move(it));
         }
     }
 
@@ -721,8 +835,9 @@ void Engine::tick(int64_t now) {
     // Tell the singer where the song is, at once when something changes.
     SongClock k;
     while (clockOut_.pop(k)) {
-        if (!clockValid_ || k.epoch != clock_.epoch) clockBurst_ = 5;
+        if (!clockValid_ || k.epoch != clock_.epoch || k.recId != clock_.recId || k.recU1 != clock_.recU1) clockBurst_ = 5;
         clock_ = k; clockValid_ = true;
+        noteRecording(k);
     }
     if (role_ == Role::Producer && clockValid_ && (clockBurst_ > 0 || now - lastClock_ >= 20000)) {
         auto b = header(pktClock);
@@ -730,6 +845,7 @@ void Engine::tick(int64_t now) {
         w.put(clock_.epoch); w.put(clock_.playing); w.put(clock_.ahead); w.put(clock_.looping);
         w.put(clock_.u); w.put(clock_.pos); w.put(clock_.loopStart); w.put(clock_.loopEnd);
         w.put(clock_.lead); w.put(rate_);
+        w.put(clock_.recId); w.put(clock_.recEpoch); w.put(clock_.recU0); w.put(clock_.recU1); w.put(clock_.recPos);
         sendPacket(b);
         lastClock_ = now;
         if (clockBurst_) --clockBurst_;
@@ -750,7 +866,7 @@ void Engine::tick(int64_t now) {
     if (now - lastAck_ >= 10000) {
         lastAck_ = now;
         acknowledge(*rx_, 0);
-        for (auto& [epoch, stream] : vocalRx_) acknowledge(stream, epoch);
+        for (auto& [id, stream] : vocalRx_) acknowledge(stream, id);
         while (vocalRx_.size() > 64) vocalRx_.erase(vocalRx_.begin());
     }
 
@@ -762,17 +878,18 @@ void Engine::tick(int64_t now) {
         pump(*tx_, rto);
         // Newest take first: finishing an older one must not delay the one being sung.
         for (auto t = vocalTx_.rbegin(); t != vocalTx_.rend(); ++t) pump(t->second, rto);
-        for (auto t = vocalTx_.begin(); t != vocalTx_.end();)
-            t = t->second.items.empty() && t->first != epochNow_ && t->first != std::prev(vocalTx_.end())->first ? vocalTx_.erase(t) : std::next(t);
+        while (vocalTx_.size() > 16 && vocalTx_.begin()->second.items.empty()) vocalTx_.erase(vocalTx_.begin());
     }
     lastPump_ = now;
 
     // A finished take stays open for a while so late audio can still be filled in.
     for (auto it = takes_.begin(); it != takes_.end();) {
-        const auto epoch = it->first;
+        const auto id = it->first;
         const bool idle = now - it->second.lastWrite > 3000000;
+        const auto r = recs_.find(id);
+        const bool over = r == recs_.end() || r->second.u1 != SongClock::kOpen || r->second.epoch != epochNow_;
         ++it;
-        if (idle && epoch != epochNow_ && (linked || role_ == Role::Singer)) closeTake(epoch);
+        if (idle && over && (linked || role_ == Role::Singer)) closeTake(id);
     }
     if (calState_ == 3) solveCalibration();
     if (role_ == Role::Producer) chooseVocal();
@@ -791,19 +908,20 @@ void Engine::tick(int64_t now) {
     if (loaded >= 0) stats_.loadedSeconds = loaded;
     stats_.rttMs = (float) srtt_;
     stats_.marginMs = margin_;
-    const auto kept = sung_.find(kept_);
-    stats_.keptSeconds = kept == sung_.end() ? 0 : (float) kept->second.frames / (float) rate_;
-    const auto rx = vocalRx_.find(kept_);
-    stats_.keptComplete = kept != sung_.end() && (rx == vocalRx_.end()
-        || std::all_of(rx->second.got.begin(), rx->second.got.end(), [](uint64_t w) { return w == 0; }));
-    stats_.keptId = kept == sung_.end() ? 0 : kept_;
-    stats_.keptFrom = kept == sung_.end() ? -1 : kept->second.from;
-    stats_.keptTo = kept == sung_.end() ? -1 : kept->second.to;
-    stats_.keptCut = kept != sung_.end() && !kept->second.looping && kept->second.from >= 0 && kept->second.end - kept->second.to < (int64_t) rate_ / 4;
-    const auto live = sung_.find(epochNow_);
-    stats_.heardFrom = live == sung_.end() ? -1 : live->second.from;
-    stats_.heardTo = live == sung_.end() ? -1 : live->second.to;
-    stats_.heardEnd = live == sung_.end() ? -1 : live->second.end;
+    {
+        const std::lock_guard<std::mutex> t(takesMutex_);
+        const auto kept = describe(kept_);
+        stats_.keptId = kept.id;
+        stats_.keptNumber = kept.number;
+        stats_.keptSeconds = (float) (kept.to - kept.from) / (float) rate_;
+        stats_.keptComplete = kept.complete;
+        stats_.keptFrom = kept.soundFrom; stats_.keptTo = kept.soundTo;
+        stats_.keptCut = kept.cut;
+        const auto live = recNow_ ? describe(clock_.recId) : TakeInfo{};
+        stats_.heardFrom = live.soundFrom; stats_.heardTo = live.soundTo; stats_.heardEnd = live.id ? live.to : -1;
+        takeList_.clear();
+        for (auto& [id, s] : sung_) takeList_.push_back(describe(id));
+    }
     stats_.replaying = replayNow_ != nullptr;
 }
 
@@ -853,6 +971,9 @@ Stats Engine::stats() const {
     s.pastLoadedTrack = role_ == Role::Singer ? pastLoaded_ : peerPastLoaded_;
     s.loopbackMs = (float) (role_ == Role::Singer ? loopback_ : peerLoopback_) * 1000.0f / (float) rate_;
     s.calibrating = calState_ != 0;
+    s.armed = record_;
+    s.recording = recNow_ && (role_ == Role::Producer || s.linked);
+    s.recordedSeconds = s.recording ? (float) recFrames_ / (float) rate_ : 0;
     s.pass = (Pass) passNow_.load();
     return s;
 }

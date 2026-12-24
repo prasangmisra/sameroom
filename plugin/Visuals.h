@@ -211,9 +211,9 @@ public:
             "Put the backing tracks in a Track Stack and add a send to Bus 20 at 0 dB. Leave the vocal track out, or your singer hears themselves twice.",
             "Logic makes an aux for Bus 20. Insert SameRoom on it and set its output to Bus 21.",
             "Make an audio track with input Bus 21 and arm it. The vocal records here.",
-            "Press Play, not Record, and let your singer sing. Press Stop about 3 seconds after their last line.",
-            "Press Play back last vocal, then record it on the vocal track. SameRoom names the bars, counts down, and says when to stop.",
-            "To punch in live, play a part once, then play it again from about 4 bars early. That second time the vocal arrives in time."}
+            "Talk and rehearse freely, nothing is saved. To keep a vocal, mute your talk mic, press Record singer and play the song.",
+            "Stop the song about 3 seconds after the last line. The recording appears as a waveform.",
+            "Drag it onto the vocal track at the bar it names, or press Play it onto the track and record it there. It lands in time."}
           : StringArray{
             "Make an audio track with your microphone as its input and insert SameRoom on it.",
             "Turn on input monitoring (I) to hear yourself and be heard. You never press play or record, your producer does.",
@@ -228,10 +228,10 @@ public:
             s.append(steps[i] + "\n", FontOptions(14.0f), look::text);
             s.append("\n", FontOptions(5.0f), look::text);
         }
-        s.append("\nWhy there's no lag\n", FontOptions(14.0f, Font::bold), look::text);
-        s.append("The singer's Mac plays its own copy of the song slightly ahead of the producer's. By the time the voice has crossed "
-                 "the internet, the producer's song has just reached that spot. The voice is sent at full quality, and both Macs "
-                 "keep a copy of every take.", FontOptions(14.0f), look::dim);
+        s.append("\nWhy it lands in time\n", FontOptions(14.0f, Font::bold), look::text);
+        s.append("Live, the producer hears the singer a little late, because the sound crosses the internet twice. But every moment of a "
+                 "recording carries the song position the singer heard, so it goes back to exactly that spot. The voice is sent at "
+                 "full quality, and both computers keep a file of every recording.", FontOptions(14.0f), look::dim);
         s.draw(g, Rectangle<float>(20, 178, 480, (float) getHeight() - 186));
     }
 

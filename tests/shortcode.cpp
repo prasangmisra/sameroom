@@ -37,6 +37,7 @@ struct Window {
 int main(int argc, char** argv) {
     if (argc < 2) { std::cout << "give the address of the service\n"; return 1; }
     juce::ScopedJuceInitialiser_GUI gui;
+    Processor::otherTakeFolder() = juce::File::createTempFile("takes"); Processor::otherTakeFolder().createDirectory();
     const juce::String service = argv[1];
     // The relay that the stand-in for Cloudflare points to.
     juice_server_credentials_t cred{"uu", "cc", 20};

@@ -29,11 +29,22 @@ public:
     void setMonitor(float gain);
     float monitor() const { return monitor_; }
     void setTestClick(bool);
-    void setReplay(bool);      // producer: play the last vocal in time instead of the live singer
+    void setReplay(bool);      // producer: play the selected recording in time instead of the live singer
+    void setRecord(bool);      // producer: save what the singer sings, on both computers, while the song plays
+    std::vector<sameroom::TakeInfo> takes() const;
+    std::vector<float> peaks(juce::uint32 take, int columns) const;
+    void selectTake(juce::uint32 take);
+
+    // Writes a recording as a file that begins exactly on a bar, a bar before the vocal, so that
+    // it lands in time when dropped there. The same file is returned when asked again.
+    struct Export { juce::File file; int bar = 0; juce::int64 start = 0; };   // bar 0: it begins at the start of the song
+    Export exportTake(juce::uint32 take);
+    Export plannedExport(const sameroom::TakeInfo&) const;   // where it would begin, without writing it
     Guide::Transport transport() const { return {hostPlaying_, playPos_, playFrom_}; }
     int barAt(juce::int64 songPos) const;   // 0 when it isn't known
-    bool lastVocalUsed(const sameroom::Stats& s) const { return s.keptId != 0 && s.keptId == usedVocal_; }
+    bool placed(const sameroom::Stats& s) const { return s.keptId != 0 && s.keptId == placed_; }
     static juce::File takeFolder();
+    static juce::File& otherTakeFolder() { static juce::File f; return f; }   // for tests, which must not fill the real one
     void note(const juce::String&) const;   // adds a line to the log
 
     void prepareToPlay(double, int) override;
@@ -67,7 +78,8 @@ private:
     std::atomic<bool> hostPlaying_{false};
     std::atomic<juce::int64> playPos_{0}, playFrom_{Guide::Transport::notPlayed};
     juce::int64 expectedPos_ = 0;
-    std::atomic<juce::uint32> usedVocal_{0};
+    std::atomic<juce::uint32> placed_{0};
+    std::map<juce::uint32, Export> exports_;
     // Quarter notes at each whole second of the song, as Logic played through it, so
     // that bars stay right when the tempo changes. A changing meter would need more.
     void learnBars(const juce::AudioPlayHead::PositionInfo&, juce::int64 pos);
@@ -75,6 +87,8 @@ private:
     std::vector<std::atomic<float>> beats_ = std::vector<std::atomic<float>>(4 * 3600);
     std::atomic<float> beatsPerSecond_{0}, beatsPerBar_{0};
     std::atomic<bool> meterChanges_{false};
+    static constexpr juce::int64 noBar = INT64_MIN;
+    std::vector<std::atomic<juce::int64>> barStarts_ = std::vector<std::atomic<juce::int64>>(8192);   // by bar number
     double rate_ = 0;
     std::atomic<juce::uint32> lastBlock_{0};
     std::atomic<float> levelIn_{0}, levelOut_{0};   // decaying peaks, for the picture
